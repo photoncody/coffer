@@ -7,6 +7,7 @@
   let { slug }: { slug: string | null } = $props();
 
   let entries = $state<DocEntry[]>([]);
+  let article = $state<HTMLElement | null>(null);
   let page = $state<DocPage | null>(null);
   let error = $state('');
 
@@ -15,6 +16,16 @@
       entries = await api<DocEntry[]>('GET', '/docs');
     } catch (e) {
       error = errorMessage(e);
+    }
+  });
+
+  // The server writes links between docs as "docs/<slug>", relative to the
+  // app's base. Make them absolute so they also work in the desktop client,
+  // which has no <base> element.
+  $effect(() => {
+    if (!article || !page) return;
+    for (const a of article.querySelectorAll<HTMLAnchorElement>('a[href^="docs/"]')) {
+      a.setAttribute('href', href(`/${a.getAttribute('href')}`));
     }
   });
 
@@ -45,7 +56,7 @@
       {/each}
     </ul>
   </nav>
-  <article class="prose">
+  <article class="prose" bind:this={article}>
     {#if error}
       <div class="alert">{error}</div>
     {:else if page}

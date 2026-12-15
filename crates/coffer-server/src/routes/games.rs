@@ -149,9 +149,11 @@ pub async fn cover(
     let Ok(response) = ServeFile::new(state.covers_dir().join(file)).oneshot(request).await;
     let mut response = response.map(Body::new);
     // URLs carry ?v=<version>, so the browser may keep covers for long.
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=2592000, immutable"));
+    if response.status().is_success() {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=2592000, immutable"));
+    }
     Ok(response)
 }
 

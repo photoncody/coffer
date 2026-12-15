@@ -1,11 +1,11 @@
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use coffer_core::api::{API_VERSION, ServerStatus};
 use serde::Deserialize;
 
-use crate::auth::oidc::{LoginError, sanitize_return_to};
+use crate::auth::oidc::{LOGIN_COOKIE, LoginError, sanitize_return_to};
 use crate::auth::{self, CSRF_HEADER, ClientIp, CurrentUser, SESSION_COOKIE};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
@@ -78,7 +78,9 @@ pub async fn oidc_login(State(state): State<AppState>, Query(q): Query<OidcLogin
         return login_error_redirect(&state, "Single sign-on is not configured.");
     };
     match oidc.begin(sanitize_return_to(q.return_to.as_deref())).await {
-        Ok(url) => Redirect::to(&url).into_response(),
+        Ok((url, binding)) => {
+            ([(header::SET_COOKIE, login_cookie(&state, &binding, 600))], Redirect::to(&url)).into_response()
+        }
         Err(e) => {
             tracing::error!(error = %format!("{e:#}"), "cannot start single sign-on");
             login_error_redirect(
@@ -103,19 +105,37 @@ pub async fn oidc_callback(
     headers: HeaderMap,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
+    let mut response = finish_oidc(&state, ip, &headers, q).await;
+    // The login cookie is single-use whatever the outcome.
+    response.headers_mut().append(header::SET_COOKIE, login_cookie(&state, "", 0));
+    response
+}
+
+/// The `Set-Cookie` header for [`LOGIN_COOKIE`]; `max_age` 0 deletes it.
+fn login_cookie(state: &AppState, value: &str, max_age: i64) -> HeaderValue {
+    let secure = if state.config.secure_cookies() { "; Secure" } else { "" };
+    HeaderValue::from_str(&format!(
+        "{LOGIN_COOKIE}={value}; Path={}/auth/oidc; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}",
+        state.config.base_path
+    ))
+    .expect("cookie header is ASCII")
+}
+
+async fn finish_oidc(state: &AppState, ip: std::net::IpAddr, headers: &HeaderMap, q: CallbackQuery) -> Response {
     let Some(oidc) = state.oidc.clone() else {
-        return login_error_redirect(&state, "Single sign-on is not configured.");
+        return login_error_redirect(state, "Single sign-on is not configured.");
     };
     if let Some(error) = q.error {
         let detail = q.error_description.unwrap_or(error);
-        return login_error_redirect(&state, &format!("The identity provider refused the sign-in: {detail}"));
+        return login_error_redirect(state, &format!("The identity provider refused the sign-in: {detail}"));
     }
     let (Some(code), Some(login_state)) = (q.code, q.state) else {
-        return login_error_redirect(&state, "The sign-in response was incomplete.");
+        return login_error_redirect(state, "The sign-in response was incomplete.");
     };
 
     let result = async {
-        let (identity, return_to) = oidc.complete(&code, &login_state).await?;
+        let binding = util::cookie(headers, LOGIN_COOKIE);
+        let (identity, return_to) = oidc.complete(&code, &login_state, binding).await?;
         let is_admin = oidc.roles(&identity).inspect_err(|_| {
             tracing::warn!(username = %identity.username, groups = ?identity.groups, "sign-in refused: not in an allowed group");
         })?;
@@ -127,20 +147,20 @@ pub async fn oidc_callback(
     match result {
         Ok((user_id, username, return_to)) => {
             let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
-            match auth::create_session(&state, user_id, ua, Some(ip)).await {
+            match auth::create_session(state, user_id, ua, Some(ip)).await {
                 Ok(cookie) => {
                     tracing::info!(%ip, %username, "signed in with single sign-on");
                     let target = format!("{}{}", state.config.base_path, return_to);
                     ([(header::SET_COOKIE, cookie)], Redirect::to(&target)).into_response()
                 }
-                Err(_) => login_error_redirect(&state, "Could not create a session."),
+                Err(_) => login_error_redirect(state, "Could not create a session."),
             }
         }
         Err(LoginError::Other(e)) => {
             tracing::error!(error = %format!("{e:#}"), "single sign-on failed");
-            login_error_redirect(&state, "Single sign-on failed. Check the server log for details.")
+            login_error_redirect(state, "Single sign-on failed. Check the server log for details.")
         }
-        Err(e) => login_error_redirect(&state, &e.to_string()),
+        Err(e) => login_error_redirect(state, &e.to_string()),
     }
 }
 

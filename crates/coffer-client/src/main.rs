@@ -25,6 +25,7 @@ fn main() {
             commands::client_info,
             commands::pair_start,
             commands::pair_poll,
+            commands::pair_cancel,
             commands::api_request,
             commands::disconnect,
             commands::open_url,

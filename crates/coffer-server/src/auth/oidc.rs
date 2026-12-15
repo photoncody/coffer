@@ -20,12 +20,14 @@ use sqlx::SqlitePool;
 use tokio::sync::RwLock;
 
 use crate::config::OidcConfig;
-use crate::util::now;
+use crate::util::{now, random_token};
 
 type Client =
     CoreClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointMaybeSet, EndpointMaybeSet>;
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
+/// Cookie that ties a login in progress to the browser that started it.
+pub const LOGIN_COOKIE: &str = "coffer_oidc";
 
 struct Discovered {
     client: Client,
@@ -35,6 +37,9 @@ struct Discovered {
 }
 
 struct PendingLogin {
+    /// Random value also set as a cookie in the browser that started the
+    /// login; the callback must come from that browser (login CSRF).
+    browser_binding: String,
     verifier: String,
     nonce: String,
     return_to: String,
@@ -66,6 +71,8 @@ pub enum LoginError {
     UnknownState,
     #[error("Your account is not in a group that may use Coffer. Ask an administrator for access.")]
     NotAllowed,
+    #[error("This sign-in was started in a different browser. Please sign in again from here.")]
+    OtherBrowser,
     #[error("Your Coffer account is disabled.")]
     Disabled,
     #[error(transparent)]
@@ -115,8 +122,9 @@ impl Oidc {
         Ok(())
     }
 
-    /// Starts a login and returns the provider URL to send the browser to.
-    pub async fn begin(&self, return_to: String) -> Result<String> {
+    /// Starts a login. Returns the provider URL to send the browser to and
+    /// a value to store in the browser as [`LOGIN_COOKIE`].
+    pub async fn begin(&self, return_to: String) -> Result<(String, String)> {
         self.discover().await?;
         let guard = self.discovered.read().await;
         let d = guard.as_ref().ok_or_else(|| anyhow!("provider not discovered"))?;
@@ -128,6 +136,7 @@ impl Oidc {
         }
         let (url, state, nonce) = request.set_pkce_challenge(challenge).url();
 
+        let browser_binding = random_token();
         let mut pending = self.pending.lock().unwrap();
         pending.retain(|_, p| p.created.elapsed() < LOGIN_TIMEOUT);
         if pending.len() > 10_000 {
@@ -138,21 +147,25 @@ impl Oidc {
             PendingLogin {
                 verifier: verifier.secret().clone(),
                 nonce: nonce.secret().clone(),
+                browser_binding: browser_binding.clone(),
                 return_to,
                 created: Instant::now(),
             },
         );
-        Ok(url.to_string())
+        Ok((url.to_string(), browser_binding))
     }
 
     /// Finishes a login: exchanges the code and verifies the ID token.
     /// Returns the identity and where to send the browser afterwards.
-    pub async fn complete(&self, code: &str, state: &str) -> Result<(Identity, String), LoginError> {
-        let login = {
-            let mut pending = self.pending.lock().unwrap();
-            pending.remove(state).filter(|p| p.created.elapsed() < LOGIN_TIMEOUT)
-        }
-        .ok_or(LoginError::UnknownState)?;
+    /// `browser_binding` is the [`LOGIN_COOKIE`] value the callback request
+    /// carried.
+    pub async fn complete(
+        &self,
+        code: &str,
+        state: &str,
+        browser_binding: Option<&str>,
+    ) -> Result<(Identity, String), LoginError> {
+        let login = self.take_pending(state, browser_binding)?;
 
         self.discover().await?;
         let guard = self.discovered.read().await;
@@ -207,6 +220,20 @@ impl Oidc {
             groups: groups_from_claim(lookup_claim(&raw, &self.config.groups_claim)),
         };
         Ok((identity, login.return_to))
+    }
+
+    /// Removes and returns the pending login for `state` if it is still
+    /// valid and was started by the same browser.
+    fn take_pending(&self, state: &str, browser_binding: Option<&str>) -> Result<PendingLogin, LoginError> {
+        let login = {
+            let mut pending = self.pending.lock().unwrap();
+            pending.remove(state).filter(|p| p.created.elapsed() < LOGIN_TIMEOUT)
+        }
+        .ok_or(LoginError::UnknownState)?;
+        if browser_binding != Some(login.browser_binding.as_str()) {
+            return Err(LoginError::OtherBrowser);
+        }
+        Ok(login)
     }
 
     async fn fetch_userinfo(&self, url: &str, access_token: &str) -> Result<Value> {
@@ -303,7 +330,15 @@ fn groups_from_claim(value: Option<&Value>) -> Vec<String> {
 /// Only paths inside Coffer are allowed as a post-login destination.
 pub fn sanitize_return_to(return_to: Option<&str>) -> String {
     match return_to {
-        Some(p) if p.starts_with('/') && !p.starts_with("//") && !p.contains('\\') => p.to_string(),
+        // Visible ASCII only: anything else cannot go into a Location header.
+        Some(p)
+            if p.starts_with('/')
+                && !p.starts_with("//")
+                && !p.contains('\\')
+                && p.bytes().all(|b| b.is_ascii_graphic()) =>
+        {
+            p.to_string()
+        }
         _ => "/".to_string(),
     }
 }
@@ -369,5 +404,37 @@ mod tests {
         assert_eq!(sanitize_return_to(Some("https://evil.example")), "/");
         assert_eq!(sanitize_return_to(Some("/\\evil")), "/");
         assert_eq!(sanitize_return_to(None), "/");
+        assert_eq!(sanitize_return_to(Some("/\r\nSet-Cookie:x")), "/");
+        assert_eq!(sanitize_return_to(Some("/a\0")), "/");
+        assert_eq!(sanitize_return_to(Some("/pair?code=ÄB")), "/");
+        assert_eq!(sanitize_return_to(Some("/pair?code=AB-CD")), "/pair?code=AB-CD");
+    }
+
+    fn pending(o: &Oidc, state: &str, binding: &str) {
+        o.pending.lock().unwrap().insert(
+            state.into(),
+            PendingLogin {
+                browser_binding: binding.into(),
+                verifier: "v".into(),
+                nonce: "n".into(),
+                return_to: "/".into(),
+                created: Instant::now(),
+            },
+        );
+    }
+
+    #[test]
+    fn callback_must_come_from_the_same_browser() {
+        let o = oidc(None, None);
+        pending(&o, "s1", "binding-1");
+        assert!(matches!(o.take_pending("s1", None), Err(LoginError::OtherBrowser)));
+        // A failed attempt consumes the state, so it cannot be retried.
+        assert!(matches!(o.take_pending("s1", Some("binding-1")), Err(LoginError::UnknownState)));
+
+        pending(&o, "s2", "binding-2");
+        assert!(matches!(o.take_pending("s2", Some("someone-else")), Err(LoginError::OtherBrowser)));
+        pending(&o, "s3", "binding-3");
+        assert!(o.take_pending("s3", Some("binding-3")).is_ok());
+        assert!(matches!(o.take_pending("unknown", Some("binding-3")), Err(LoginError::UnknownState)));
     }
 }

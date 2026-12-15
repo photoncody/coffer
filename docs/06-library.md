@@ -4,7 +4,7 @@ Coffer reads the folder mounted at `/games` (or `COFFER_LIBRARY_PATH`). It never
 
 ## What counts as a game
 
-Every `.zip`, `.rar` and `.7z` file is one game, anywhere in the folder tree. Sub-folders are only for your own organisation. Hidden folders (starting with `.`) and Synology `@eaDir` folders are skipped.
+Every `.zip`, `.rar` and `.7z` file is one game, anywhere in the folder tree. Sub-folders are only for your own organisation. Hidden folders (starting with `.`) and Synology `@eaDir` folders are skipped. Symbolic links are followed, so a library spread over several disks can be joined with links.
 
 Inside the archive goes either:
 

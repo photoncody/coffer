@@ -81,6 +81,17 @@ fn normalize_server_url(input: &str) -> CommandResult<String> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
+/// Accepts `candidate` only if it is a web address on the same server
+/// (scheme, host and port) as `server`.
+fn check_verification_url(server: &str, candidate: &str) -> CommandResult<url::Url> {
+    let server = url::Url::parse(server).map_err(|e| e.to_string())?;
+    let url = url::Url::parse(candidate).map_err(|_| "The server sent an invalid pairing address.".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") || url.origin() != server.origin() {
+        return Err("The server sent a pairing address on another site, so it was not opened.".into());
+    }
+    Ok(url)
+}
+
 #[derive(Serialize)]
 pub struct ClientInfo {
     server_url: Option<String>,
@@ -153,12 +164,15 @@ pub async fn pair_start(
         .await
         .map_err(|e| format!("Unexpected answer from the server: {e}"))?;
 
-    let _ = open::that_detached(&started.verification_url);
+    // The address comes from the server; only ever open a web page on that
+    // same server (never a file, UNC path or other URI handler).
+    let verification_url = check_verification_url(&server, &started.verification_url)?;
+    let _ = open::that_detached(verification_url.as_str());
     state.inner.lock().await.pending =
         Some(PendingPair { server_url: server, device_code: started.device_code, device_name });
     Ok(PairStarted {
         user_code: started.user_code,
-        verification_url: started.verification_url,
+        verification_url: verification_url.to_string(),
         interval_secs: started.interval_secs,
         expires_in_secs: started.expires_in_secs,
     })
@@ -249,6 +263,13 @@ pub async fn api_request(
     Ok(ApiResponse { status, body })
 }
 
+/// Abandons a connection attempt that has not been approved yet.
+#[tauri::command]
+pub async fn pair_cancel(state: State<'_, ClientState>) -> CommandResult<()> {
+    state.inner.lock().await.pending = None;
+    Ok(())
+}
+
 /// Forgets the device token. The server address is kept for reconnecting.
 #[tauri::command]
 pub async fn disconnect(state: State<'_, ClientState>) -> CommandResult<()> {
@@ -262,13 +283,16 @@ pub async fn disconnect(state: State<'_, ClientState>) -> CommandResult<()> {
     inner.config.save(&state.config_path).map_err(|e| e.to_string())
 }
 
+/// Opens a page of the connected (or connecting) server in the browser.
 #[tauri::command]
-pub fn open_url(url: String) -> CommandResult<()> {
-    let parsed = url::Url::parse(&url).map_err(|e| e.to_string())?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("only web addresses can be opened".into());
+pub async fn open_url(state: State<'_, ClientState>, url: String) -> CommandResult<()> {
+    let server = {
+        let inner = state.inner.lock().await;
+        inner.pending.as_ref().map(|p| p.server_url.clone()).or_else(|| inner.config.server_url.clone())
     }
-    open::that_detached(parsed.as_str()).map_err(|e| e.to_string())
+    .ok_or("This computer is not connected to a server.")?;
+    let url = check_verification_url(&server, &url)?;
+    open::that_detached(url.as_str()).map_err(|e| e.to_string())
 }
 
 /// Serves `cofferimg://localhost/cover/<id>` (shown to the page as
@@ -335,5 +359,18 @@ mod tests {
         assert_eq!(normalize_server_url("https://example.com/coffer/").unwrap(), "https://example.com/coffer");
         assert!(normalize_server_url("").is_err());
         assert!(normalize_server_url("ftp://example.com").is_err());
+    }
+
+    #[test]
+    fn verification_url_must_be_on_the_server() {
+        let server = "https://coffer.example.com";
+        assert!(check_verification_url(server, "https://coffer.example.com/pair?code=AB").is_ok());
+        assert!(check_verification_url("https://example.com/coffer", "https://example.com/coffer/pair").is_ok());
+        assert!(check_verification_url(server, "https://evil.example.com/pair").is_err());
+        assert!(check_verification_url(server, "http://coffer.example.com/pair").is_err());
+        assert!(check_verification_url(server, "https://coffer.example.com:8443/pair").is_err());
+        assert!(check_verification_url(server, "file:///C:/Windows/System32/calc.exe").is_err());
+        assert!(check_verification_url(server, "\\\\host\\share\\x.exe").is_err());
+        assert!(check_verification_url(server, "ms-settings:").is_err());
     }
 }

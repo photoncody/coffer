@@ -5,13 +5,15 @@
   let { game, size = 'card' }: { game: { id: number; title: string; cover_version: number | null }; size?: 'card' | 'large' } =
     $props();
 
-  let failed = $state(false);
-  const url = $derived(failed ? null : coverUrl(game));
+  // Remember which URL failed, so a new cover (new id or version) is tried.
+  let failedUrl = $state<string | null>(null);
+  const src = $derived(coverUrl(game));
+  const url = $derived(src && src !== failedUrl ? src : null);
 </script>
 
 <div class="cover {size}">
   {#if url}
-    <img src={url} alt="Cover of {game.title}" loading="lazy" onerror={() => (failed = true)} />
+    <img src={url} alt="Cover of {game.title}" loading="lazy" onerror={() => (failedUrl = src)} />
   {:else}
     <div class="placeholder" aria-hidden="true">{initials(game.title)}</div>
   {/if}

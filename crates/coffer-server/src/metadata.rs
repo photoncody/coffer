@@ -22,6 +22,21 @@ const REQUEST_GAP: Duration = Duration::from_millis(300);
 const FIELDS: &str = "fields name, summary, first_release_date, url, cover.image_id, genres.name, \
                       involved_companies.developer, involved_companies.publisher, involved_companies.company.name;";
 
+/// Forgets a game's metadata and cover and queues it for automatic matching.
+pub async fn clear(db: &SqlitePool, covers_dir: &std::path::Path, game_id: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE games SET metadata_status = 'pending', metadata_locked = 0, igdb_id = NULL, meta_name = NULL, \
+         description = NULL, first_release_date = NULL, genres = '[]', developers = '[]', publishers = '[]', \
+         igdb_url = NULL, cover_file = NULL, metadata_updated_at = ? WHERE id = ?",
+    )
+    .bind(now())
+    .bind(game_id)
+    .execute(db)
+    .await?;
+    let _ = tokio::fs::remove_file(covers_dir.join(format!("{game_id}.jpg"))).await;
+    Ok(())
+}
+
 pub struct Igdb {
     config: IgdbConfig,
     http: reqwest::Client,
@@ -261,11 +276,15 @@ impl Igdb {
             },
             None => None,
         };
+        if cover_file.is_none() {
+            // Never show the cover of a previous (wrong) match.
+            let _ = tokio::fs::remove_file(self.covers_dir.join(format!("{game_id}.jpg"))).await;
+        }
         let genres: Vec<&str> = game.genres.iter().map(|g| g.name.as_str()).collect();
         sqlx::query(
             "UPDATE games SET metadata_status = 'matched', metadata_locked = ?, igdb_id = ?, meta_name = ?, \
              description = ?, first_release_date = ?, genres = ?, developers = ?, publishers = ?, igdb_url = ?, \
-             cover_file = COALESCE(?, cover_file), metadata_updated_at = ? WHERE id = ?",
+             cover_file = ?, metadata_updated_at = ? WHERE id = ?",
         )
         .bind(locked)
         .bind(game.id)
@@ -377,6 +396,38 @@ mod tests {
         // Without a year, the first exact match in IGDB's order wins.
         assert_eq!(best_match(&g, "Doom", None).unwrap().id, 2);
         assert!(best_match(&[], "Doom", None).is_none());
+    }
+
+    #[tokio::test]
+    async fn rematch_without_cover_drops_the_old_cover_and_clear_resets() {
+        let db = crate::db::memory().await;
+        let data = tempfile::tempdir().unwrap();
+        let igdb = Igdb::new(IgdbConfig { client_id: "x".into(), client_secret: "y".into() }, data.path()).unwrap();
+        sqlx::query(
+            "INSERT INTO games (id, path, file_name, format, title, search_title, size_bytes, modified_at, \
+             last_seen_scan, added_at, updated_at, igdb_id, meta_name, description, cover_file, metadata_status) \
+             VALUES (1, 'a.zip', 'a.zip', 'zip', 'A', 'A', 1, 0, 1, 0, 0, 99, 'Wrong Game', 'wrong', '1.jpg', 'matched')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        std::fs::write(igdb.covers_dir().join("1.jpg"), b"old cover").unwrap();
+
+        let no_cover = IgdbGame { cover: None, ..games()[0].clone() };
+        igdb.apply(&db, 1, &no_cover, true).await.unwrap();
+        let (cover, name): (Option<String>, String) =
+            sqlx::query_as("SELECT cover_file, meta_name FROM games WHERE id = 1").fetch_one(&db).await.unwrap();
+        assert_eq!((cover, name.as_str()), (None, "Doom 3"));
+        assert!(!igdb.covers_dir().join("1.jpg").exists());
+
+        clear(&db, igdb.covers_dir(), 1).await.unwrap();
+        let row: (String, bool, Option<i64>, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT metadata_status, metadata_locked, igdb_id, meta_name, description FROM games WHERE id = 1",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(row, ("pending".into(), false, None, None, None));
     }
 
     #[test]

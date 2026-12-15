@@ -17,16 +17,25 @@
   let busy = $state(false);
   let error = $state(session.error);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // Bumped on every new attempt and on cancel, so a poll that was already
+  // on its way when the user cancelled is ignored.
+  let attempt = 0;
 
-  onDestroy(() => clearTimeout(timer));
+  onDestroy(() => {
+    attempt++;
+    clearTimeout(timer);
+  });
 
   async function connect(event: SubmitEvent) {
     event.preventDefault();
     busy = true;
     error = '';
+    const mine = ++attempt;
     try {
-      pairing = await invoke<PairStart>('pair_start', { serverUrl, deviceName });
-      timer = setTimeout(poll, pairing.interval_secs * 1000);
+      const started = await invoke<PairStart>('pair_start', { serverUrl, deviceName });
+      if (mine !== attempt) return;
+      pairing = started;
+      timer = setTimeout(() => poll(mine), started.interval_secs * 1000);
     } catch (e) {
       error = errorMessage(e);
     } finally {
@@ -34,10 +43,11 @@
     }
   }
 
-  async function poll() {
-    if (!pairing) return;
+  async function poll(mine: number) {
+    if (!pairing || mine !== attempt) return;
     try {
       const status = await invoke<string>('pair_poll');
+      if (mine !== attempt || !pairing) return;
       if (status === 'approved') {
         pairing = null;
         await loadSession();
@@ -48,16 +58,19 @@
         pairing = null;
         return;
       }
-      timer = setTimeout(poll, pairing.interval_secs * 1000);
+      timer = setTimeout(() => poll(mine), pairing.interval_secs * 1000);
     } catch (e) {
+      if (mine !== attempt) return;
       error = errorMessage(e);
       pairing = null;
     }
   }
 
-  function cancel() {
+  async function cancel() {
+    attempt++;
     clearTimeout(timer);
     pairing = null;
+    await invoke('pair_cancel');
   }
 
   async function openBrowser() {

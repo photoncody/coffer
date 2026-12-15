@@ -8,9 +8,16 @@
   let info = $state<LibraryInfo | null>(null);
   let error = $state('');
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let destroyed = false;
+
+  function schedule(ms: number) {
+    clearTimeout(timer);
+    if (!destroyed) timer = setTimeout(load, ms);
+  }
 
   async function load() {
     clearTimeout(timer);
+    if (destroyed) return;
     try {
       info = await api<LibraryInfo>('GET', '/admin/library');
       error = '';
@@ -19,16 +26,19 @@
     }
     // Refresh while a scan runs or metadata is still being fetched.
     const pending = (info?.metadata.counts.pending ?? 0) > 0 && info?.metadata.enabled;
-    if (info?.scan.running || pending) timer = setTimeout(load, 2500);
+    if (info?.scan.running || pending) schedule(2500);
   }
 
   onMount(load);
-  onDestroy(() => clearTimeout(timer));
+  onDestroy(() => {
+    destroyed = true;
+    clearTimeout(timer);
+  });
 
   async function scan() {
     try {
       await api('POST', '/admin/library/scan');
-      setTimeout(load, 400);
+      schedule(400);
     } catch (e) {
       error = errorMessage(e);
     }
@@ -37,7 +47,7 @@
   async function retry() {
     try {
       await api('POST', '/admin/metadata/retry');
-      setTimeout(load, 400);
+      schedule(400);
     } catch (e) {
       error = errorMessage(e);
     }

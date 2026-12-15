@@ -231,12 +231,22 @@ fn is_later_rar_volume(file_name: &str) -> bool {
     }
 }
 
-/// Resolves a game's stored relative path to a file inside the library,
-/// refusing anything that would escape it.
+/// Resolves a game's stored relative path to a file inside the library.
+///
+/// The path may only name folders and a file below the library folder (no
+/// `..`, no absolute paths). Symbolic links inside the library are
+/// followed, the same as the scanner does, so a library spread over several
+/// disks with links works.
 pub fn resolve_in_library(root: &Path, rel_path: &str) -> Result<PathBuf> {
-    let root = root.canonicalize().context("library folder is not available")?;
-    let full = root.join(rel_path).canonicalize().context("game file is missing")?;
-    anyhow::ensure!(full.starts_with(&root), "game path escapes the library folder");
+    use std::path::Component;
+    let rel = Path::new(rel_path);
+    anyhow::ensure!(
+        !rel_path.is_empty() && rel.components().all(|c| matches!(c, Component::Normal(_))),
+        "invalid game path {rel_path:?}"
+    );
+    let full = root.join(rel);
+    let meta = std::fs::metadata(&full).context("game file is missing")?;
+    anyhow::ensure!(meta.is_file(), "game path is not a file");
     Ok(full)
 }
 
@@ -304,13 +314,22 @@ mod tests {
     }
 
     #[test]
-    fn resolve_refuses_escape() {
+    fn resolve_refuses_escape_but_follows_links() {
         let dir = tempfile::tempdir().unwrap();
         let lib = dir.path().join("lib");
+        let other_disk = dir.path().join("other");
         std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(&other_disk).unwrap();
         std::fs::write(dir.path().join("outside.zip"), b"x").unwrap();
         std::fs::write(lib.join("in.zip"), b"x").unwrap();
+        std::fs::write(other_disk.join("Linked.zip"), b"x").unwrap();
+        std::os::unix::fs::symlink(&other_disk, lib.join("more")).unwrap();
+
         assert!(resolve_in_library(&lib, "in.zip").is_ok());
+        assert!(resolve_in_library(&lib, "more/Linked.zip").is_ok());
         assert!(resolve_in_library(&lib, "../outside.zip").is_err());
+        assert!(resolve_in_library(&lib, "/etc/passwd").is_err());
+        assert!(resolve_in_library(&lib, "more").is_err());
+        assert!(resolve_in_library(&lib, "").is_err());
     }
 }

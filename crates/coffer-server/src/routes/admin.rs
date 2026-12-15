@@ -8,7 +8,6 @@ use crate::auth::AdminUser;
 use crate::error::{AppError, AppResult};
 use crate::metadata::Candidate;
 use crate::state::AppState;
-use crate::util::now;
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct UserListItem {
@@ -237,11 +236,7 @@ pub async fn set_metadata(
             igdb.apply(&state.db, id, &game, true).await?;
         }
         None => {
-            sqlx::query("UPDATE games SET metadata_status = 'pending', metadata_locked = 0, metadata_updated_at = ? WHERE id = ?")
-                .bind(now())
-                .bind(id)
-                .execute(&state.db)
-                .await?;
+            crate::metadata::clear(&state.db, &state.covers_dir(), id).await?;
             state.spawn_metadata();
         }
     }

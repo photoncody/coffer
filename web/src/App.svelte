@@ -7,6 +7,7 @@
   import AdminLibrary from './pages/AdminLibrary.svelte';
   import AdminUsers from './pages/AdminUsers.svelte';
   import ClientConnect from './pages/ClientConnect.svelte';
+  import ClientProblem from './pages/ClientProblem.svelte';
   import Devices from './pages/Devices.svelte';
   import Docs from './pages/Docs.svelte';
   import Game from './pages/Game.svelte';
@@ -75,6 +76,9 @@
   <div class="splash muted">Loading…</div>
 {:else if isTauri && !session.client?.connected}
   <ClientConnect />
+{:else if isTauri && !session.me}
+  <!-- Paired, but the server is unreachable or the account is disabled. -->
+  <ClientProblem />
 {:else if !session.me && route.name !== 'docs'}
   <Login {returnTo} />
 {:else}
