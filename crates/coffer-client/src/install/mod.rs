@@ -128,6 +128,10 @@ impl InstallJob {
         let _ = tokio::fs::remove_dir_all(&extracted).await;
         if result.is_ok() {
             let _ = tokio::fs::remove_dir_all(&temp).await;
+            // Also the parent .coffer-temp, when no other game left files there.
+            if let Some(parent) = temp.parent() {
+                let _ = tokio::fs::remove_dir(parent).await;
+            }
         }
         result
     }

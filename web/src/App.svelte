@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
-  import { api, isTauri } from './lib/api';
+  import { api, ask, isTauri } from './lib/api';
   import { href, interceptLinks, navigate, router } from './lib/router.svelte';
   import { displayName, loadSession, session } from './lib/session.svelte';
   import AdminLibrary from './pages/AdminLibrary.svelte';
@@ -65,7 +65,7 @@
 
   async function signOut() {
     if (isTauri) {
-      if (!confirm('Disconnect this computer from the server? You can connect it again later.')) return;
+      if (!(await ask('Disconnect this computer from the server? You can connect it again later.', 'Disconnect'))) return;
       try {
         await api('DELETE', '/devices/current');
       } catch {

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
-  import { errorMessage } from '../lib/api';
+  import { ask, errorMessage } from '../lib/api';
   import { isActive, local, phaseLabel, refreshInstalled, type ClientSettings } from '../lib/client.svelte';
   import { formatBytes, timeAgo } from '../lib/format';
   import { href } from '../lib/router.svelte';
@@ -57,8 +57,9 @@
   const play = () => run(() => invoke('launch_game', { gameId: game.id }));
   const openFolder = () => run(() => invoke('open_game_folder', { gameId: game.id }));
 
-  function uninstall() {
-    if (!confirm(`Uninstall ${game.title}? Its folder is deleted, including any saves stored inside it.`)) return;
+  async function uninstall() {
+    if (!(await ask(`Uninstall ${game.title}? Its folder is deleted, including any saves stored inside it.`, 'Uninstall')))
+      return;
     run(async () => {
       await invoke('uninstall_game', { gameId: game.id });
       await refreshInstalled();

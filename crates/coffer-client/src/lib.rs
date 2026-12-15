@@ -33,6 +33,7 @@ pub fn run() {
             commands::api_request,
             commands::disconnect,
             commands::open_url,
+            commands::confirm_dialog,
             games::install_game,
             games::cancel_install,
             games::install_jobs,

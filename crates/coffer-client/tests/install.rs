@@ -155,7 +155,7 @@ async fn installs_a_portable_game() {
     assert_eq!(record.launch.unwrap().exe, "TinyGame.exe");
     assert_eq!(record.version.as_deref(), Some("1.0"));
     // Temporary files are gone.
-    assert!(!root.path().join(".coffer-temp/1").exists());
+    assert!(!root.path().join(".coffer-temp").exists());
     assert_eq!(
         *phases.lock().unwrap(),
         vec![Phase::Downloading, Phase::Extracting, Phase::Installing, Phase::Finishing]
