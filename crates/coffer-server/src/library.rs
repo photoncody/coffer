@@ -314,22 +314,34 @@ mod tests {
     }
 
     #[test]
-    fn resolve_refuses_escape_but_follows_links() {
+    fn resolve_refuses_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("lib");
+        std::fs::create_dir_all(lib.join("sub")).unwrap();
+        std::fs::write(dir.path().join("outside.zip"), b"x").unwrap();
+        std::fs::write(lib.join("in.zip"), b"x").unwrap();
+
+        assert!(resolve_in_library(&lib, "in.zip").is_ok());
+        assert!(resolve_in_library(&lib, "../outside.zip").is_err());
+        assert!(resolve_in_library(&lib, "sub/../../outside.zip").is_err());
+        assert!(resolve_in_library(&lib, "/etc/passwd").is_err());
+        assert!(resolve_in_library(&lib, "sub").is_err());
+        assert!(resolve_in_library(&lib, "").is_err());
+    }
+
+    /// Creating symlinks needs special rights on Windows, so this runs on Unix only.
+    #[cfg(unix)]
+    #[test]
+    fn resolve_follows_links_inside_the_library() {
         let dir = tempfile::tempdir().unwrap();
         let lib = dir.path().join("lib");
         let other_disk = dir.path().join("other");
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::create_dir_all(&other_disk).unwrap();
-        std::fs::write(dir.path().join("outside.zip"), b"x").unwrap();
-        std::fs::write(lib.join("in.zip"), b"x").unwrap();
         std::fs::write(other_disk.join("Linked.zip"), b"x").unwrap();
         std::os::unix::fs::symlink(&other_disk, lib.join("more")).unwrap();
 
-        assert!(resolve_in_library(&lib, "in.zip").is_ok());
         assert!(resolve_in_library(&lib, "more/Linked.zip").is_ok());
-        assert!(resolve_in_library(&lib, "../outside.zip").is_err());
-        assert!(resolve_in_library(&lib, "/etc/passwd").is_err());
         assert!(resolve_in_library(&lib, "more").is_err());
-        assert!(resolve_in_library(&lib, "").is_err());
     }
 }
