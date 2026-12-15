@@ -162,18 +162,27 @@ struct GogPlayTask {
 /// Reads the primary play task from the `goggame-<id>.info` file GOG
 /// installers leave in the install folder.
 pub fn gog_launch_target(install_dir: &Path) -> Option<LaunchTarget> {
-    let entries = std::fs::read_dir(install_dir).ok()?;
-    for entry in entries.filter_map(Result::ok) {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if !(name.starts_with("goggame-") && name.ends_with(".info")) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
+    let mut info_files: Vec<PathBuf> = std::fs::read_dir(install_dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = lower_name(p);
+            name.starts_with("goggame-") && name.ends_with(".info")
+        })
+        .collect();
+    info_files.sort();
+    for path in info_files {
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
         // Some files start with a byte-order mark.
         let Ok(info) = serde_json::from_str::<GogInfo>(text.trim_start_matches('\u{feff}')) else { continue };
-        let task =
-            info.play_tasks.iter().filter(|t| t.kind == "FileTask" && t.path.is_some()).max_by_key(|t| t.is_primary)?;
-        let exe = task.path.clone()?.replace('\\', "/");
+        let Some(task) =
+            info.play_tasks.iter().filter(|t| t.kind == "FileTask" && t.path.is_some()).max_by_key(|t| t.is_primary)
+        else {
+            continue;
+        };
+        let Some(rel) = task.path.as_deref() else { continue };
+        let exe = rel.replace('\\', "/");
         if !install_dir.join(&exe).is_file() {
             continue;
         }
@@ -335,6 +344,19 @@ mod tests {
         assert_eq!(target.exe, "bin/x64/game.exe");
         assert_eq!(target.args, "-fullscreen");
         assert_eq!(target.working_dir, "bin/x64");
+    }
+
+    #[test]
+    fn gog_info_skips_dlc_files_without_play_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        touch(&dir.path().join("game.exe"), b"MZ");
+        touch(&dir.path().join("goggame-0001.info"), r#"{"gameId":"0001","playTasks":[]}"#.as_bytes());
+        touch(
+            &dir.path().join("goggame-9999.info"),
+            r#"{"gameId":"9999","playTasks":[{"type":"FileTask","path":"game.exe","isPrimary":true}]}"#.as_bytes(),
+        );
+        let target = gog_launch_target(dir.path()).unwrap();
+        assert_eq!(target.exe, "game.exe");
     }
 
     #[test]

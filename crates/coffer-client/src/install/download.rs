@@ -46,15 +46,22 @@ impl Download<'_> {
     /// Downloads to `dest`, calling `progress(done, total)` as data arrives.
     /// A `.part` file from an earlier attempt is continued when the server
     /// still has the same file.
-    pub async fn run(self, mut progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
+    pub async fn run(self, progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
+        self.run_inner(true, progress).await
+    }
+
+    async fn run_inner(self, allow_resume: bool, mut progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
         let part = sidecar(&self.dest, ".part");
         let meta_path = sidecar(&self.dest, ".part.json");
         if let Some(dir) = self.dest.parent() {
             tokio::fs::create_dir_all(dir).await.with_context(|| format!("cannot create {}", dir.display()))?;
         }
 
-        let previous: Option<PartMeta> =
-            tokio::fs::read(&meta_path).await.ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let previous: Option<PartMeta> = if allow_resume {
+            tokio::fs::read(&meta_path).await.ok().and_then(|b| serde_json::from_slice(&b).ok())
+        } else {
+            None
+        };
         let mut have = match (&previous, tokio::fs::metadata(&part).await) {
             (Some(meta), Ok(file)) if meta.url == self.url => file.len(),
             _ => 0,
@@ -70,6 +77,9 @@ impl Download<'_> {
 
         let total = match status {
             StatusCode::PARTIAL_CONTENT => {
+                if !allow_resume || have == 0 {
+                    bail!("the server sent an unexpected partial response");
+                }
                 let (start, total) = response
                     .headers()
                     .get(CONTENT_RANGE)
@@ -80,11 +90,11 @@ impl Download<'_> {
                     m.total == total && (m.last_modified.is_none() || m.last_modified == last_modified)
                 });
                 if start != have || !same_file {
-                    // The file on the server changed: start over.
+                    // The file on the server changed: start over once without a range.
                     drop(response);
                     let _ = tokio::fs::remove_file(&part).await;
                     let _ = tokio::fs::remove_file(&meta_path).await;
-                    return Box::pin(self.run(progress)).await;
+                    return Box::pin(self.run_inner(false, progress)).await;
                 }
                 total
             }
@@ -93,11 +103,15 @@ impl Download<'_> {
                 response.content_length().ok_or_else(|| anyhow!("the server did not say how big the file is"))?
             }
             StatusCode::RANGE_NOT_SATISFIABLE => {
+                if !allow_resume || have == 0 {
+                    bail!("the server answered {status}");
+                }
                 // The partial file is already complete, or bigger than the
-                // server's file; start over to be safe.
+                // server's file; start over once without a range.
+                drop(response);
                 let _ = tokio::fs::remove_file(&part).await;
                 let _ = tokio::fs::remove_file(&meta_path).await;
-                return Box::pin(self.run(progress)).await;
+                return Box::pin(self.run_inner(false, progress)).await;
             }
             StatusCode::UNAUTHORIZED => bail!("this computer is no longer connected to the server"),
             StatusCode::NOT_FOUND => bail!("the server no longer has this game"),

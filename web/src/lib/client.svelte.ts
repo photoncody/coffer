@@ -46,10 +46,15 @@ export const local = $state({
   installed: {} as Record<number, InstalledGame>,
 });
 
-let started = false;
+let listening = false;
 
 export function isActive(job: JobStatus | undefined): job is JobStatus {
   return !!job && !['done', 'failed', 'cancelled'].includes(job.phase);
+}
+
+export function resetClient() {
+  local.installed = {};
+  local.jobs = {};
 }
 
 export async function refreshInstalled() {
@@ -59,19 +64,22 @@ export async function refreshInstalled() {
 
 /** Loads the current state and follows changes. Safe to call repeatedly. */
 export async function initClient() {
-  if (!isTauri || started) return;
-  started = true;
-  await listen<JobStatus>('install-progress', (e) => {
-    local.jobs[e.payload.game_id] = e.payload;
-  });
-  await listen('installed-changed', () => refreshInstalled());
-  await listen<number>('game-started', (e) => {
-    const game = local.installed[e.payload];
-    if (game) game.running = true;
-  });
-  await listen('game-exited', () => refreshInstalled());
+  if (!isTauri) return;
+  if (!listening) {
+    listening = true;
+    await listen<JobStatus>('install-progress', (e) => {
+      local.jobs[e.payload.game_id] = e.payload;
+    });
+    await listen('installed-changed', () => refreshInstalled());
+    await listen<number>('game-started', (e) => {
+      const game = local.installed[e.payload];
+      if (game) game.running = true;
+    });
+    await listen('game-exited', () => refreshInstalled());
+  }
   await refreshInstalled();
-  for (const job of await invoke<JobStatus[]>('install_jobs')) local.jobs[job.game_id] = job;
+  const jobs = await invoke<JobStatus[]>('install_jobs');
+  local.jobs = Object.fromEntries(jobs.map((j) => [j.game_id, j]));
 }
 
 export const phaseLabel: Record<Phase, string> = {

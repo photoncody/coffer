@@ -52,6 +52,6 @@ In the client, choose **Disconnect**. Or, from any browser, open **Devices** and
 
 ## Troubleshooting
 
-- **"The installer stopped with error code …"**: the game's own installer failed. Common causes are a declined Windows permission prompt, an antivirus blocking the installer, or a damaged archive. Try installing again; the download is not repeated if it finished.
+- **"The installer stopped with error code …"**: the game's own installer failed. Common causes are a declined Windows permission prompt, an antivirus blocking the installer, or a damaged archive. Try installing again (an interrupted download resumes where it stopped).
 - **"Not enough disk space"**: free up space or choose another install folder under **Settings**.
 - **The game doesn't start**: check **Launch options**. Some games need their redistributables (DirectX, Visual C++), which GOG installers usually include in a `__redist` folder.

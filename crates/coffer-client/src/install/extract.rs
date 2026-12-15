@@ -104,11 +104,14 @@ fn extract_7z(archive: &Path, dest: &Path, cancel: &AtomicBool, progress: Progre
             unsafe_name = Some(entry.name.clone());
             return Err(sevenz_rust2::Error::Other("unsafe path".into()));
         }
-        let mut counting = CountingReader { inner: reader, done: &mut done, total, progress: &mut *progress };
+        let mut counting = CountingReader { inner: reader, done: &mut done, total, cancel, progress: &mut *progress };
         sevenz_rust2::default_entry_extract_fn(entry, &mut counting, path)
     });
     if let Some(name) = unsafe_name {
         bail!("the archive contains an unsafe path: {name}");
+    }
+    if cancel.load(Ordering::Relaxed) && result.is_err() {
+        bail!("cancelled");
     }
     match result {
         Err(sevenz_rust2::Error::Other(msg)) if msg == "cancelled" => bail!("cancelled"),
@@ -125,11 +128,15 @@ struct CountingReader<'a> {
     inner: &'a mut dyn Read,
     done: &'a mut u64,
     total: u64,
+    cancel: &'a AtomicBool,
     progress: &'a mut (dyn FnMut(u64, u64) + Send),
 }
 
 impl Read for CountingReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+        }
         let n = self.inner.read(buf)?;
         *self.done += n as u64;
         if n > 0 && (*self.done % (4 << 20) < n as u64) {
@@ -259,6 +266,23 @@ mod tests {
         .unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("Sample Game/readme.txt")).unwrap(), "hello from 7z\n");
         assert!(dir.path().join("Sample Game/bin/game.exe").is_file());
+    }
+
+    #[test]
+    fn cancel_stops_7z_and_counting_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = Arc::new(AtomicBool::new(true));
+        let err = extract(&fixture("sample.7z"), ArchiveFormat::SevenZip, dir.path(), &cancel, &mut no_progress());
+        assert_eq!(err.unwrap_err().to_string(), "cancelled");
+
+        let mut cursor = std::io::Cursor::new(b"data".as_slice());
+        let mut done = 0u64;
+        let mut progress = no_progress();
+        let mut reader =
+            CountingReader { inner: &mut cursor, done: &mut done, total: 4, cancel: &cancel, progress: &mut progress };
+        let mut buf = [0u8; 4];
+        let err = reader.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
     }
 
     #[test]

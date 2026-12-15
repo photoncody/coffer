@@ -32,6 +32,7 @@ pub struct JobStatus {
 }
 
 struct Job {
+    server_url: String,
     status: JobStatus,
     cancel: Arc<AtomicBool>,
 }
@@ -55,6 +56,12 @@ impl GamesState {
             queue: std::sync::Mutex::new(None),
             running: Arc::default(),
         }
+    }
+
+    /// Drops finished jobs when disconnecting so they don't carry over to another server.
+    pub fn clear_inactive_jobs(&self) {
+        let mut jobs = self.jobs.lock().unwrap();
+        jobs.retain(|_, j| !matches!(j.status.phase, Phase::Done | Phase::Failed | Phase::Cancelled));
     }
 }
 
@@ -136,15 +143,28 @@ pub async fn install_game<R: Runtime>(
         total: game.summary.size_bytes.max(0) as u64,
         message: None,
     };
-    state.games.jobs.lock().unwrap().insert(game_id, Job { status: status.clone(), cancel: cancel.clone() });
+    state
+        .games
+        .jobs
+        .lock()
+        .unwrap()
+        .insert(game_id, Job { server_url: server.clone(), status: status.clone(), cancel: cancel.clone() });
     let _ = app.emit("install-progress", &status);
 
     let jobs = state.games.jobs.clone();
     let emitter = app.clone();
+    let job_cancel = cancel.clone();
     let report: install::Report = Arc::new(move |phase, done, total, message| {
         let snapshot = {
             let mut jobs = jobs.lock().unwrap();
             let Some(job) = jobs.get_mut(&game_id) else { return };
+            // Ignore late events from an older cancelled job after a re-queue.
+            if !Arc::ptr_eq(&job.cancel, &job_cancel) {
+                return;
+            }
+            if phase == Phase::Cancelled && job.status.phase == Phase::Cancelled {
+                return;
+            }
             job.status.phase = phase;
             job.status.done = done;
             job.status.total = total;
@@ -162,21 +182,43 @@ pub async fn install_game<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn cancel_install(state: State<'_, ClientState>, game_id: i64) -> CommandResult<()> {
-    let jobs = state.games.jobs.lock().unwrap();
-    let job = jobs.get(&game_id).ok_or("No install of this game is running.")?;
-    if job.status.phase == Phase::Installing {
-        return Err("The game's installer is running and can't be stopped from here.".into());
+pub fn cancel_install<R: Runtime>(app: AppHandle<R>, state: State<'_, ClientState>, game_id: i64) -> CommandResult<()> {
+    let cancelled_snapshot = {
+        let mut jobs = state.games.jobs.lock().unwrap();
+        let job = jobs.get_mut(&game_id).ok_or("No install of this game is running.")?;
+        if job.status.phase == Phase::Installing {
+            return Err("The game's installer is running and can't be stopped from here.".into());
+        }
+        job.cancel.store(true, Ordering::Relaxed);
+        if job.status.phase == Phase::Queued {
+            job.status.phase = Phase::Cancelled;
+            Some(job.status.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(snapshot) = cancelled_snapshot {
+        let _ = app.emit("install-progress", &snapshot);
     }
-    job.cancel.store(true, Ordering::Relaxed);
     Ok(())
 }
 
 #[tauri::command]
-pub fn install_jobs(state: State<'_, ClientState>) -> Vec<JobStatus> {
-    let mut list: Vec<JobStatus> = state.games.jobs.lock().unwrap().values().map(|j| j.status.clone()).collect();
+pub async fn install_jobs(state: State<'_, ClientState>) -> CommandResult<Vec<JobStatus>> {
+    let Some(server) = state.inner.lock().await.config.server_url.clone() else {
+        return Ok(Vec::new());
+    };
+    let mut list: Vec<JobStatus> = state
+        .games
+        .jobs
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|j| j.server_url == server)
+        .map(|j| j.status.clone())
+        .collect();
     list.sort_by_key(|j| j.game_id);
-    list
+    Ok(list)
 }
 
 /// Forgets a finished, failed or cancelled install shown in the UI.
@@ -343,7 +385,9 @@ pub async fn set_game_launch(
     }
     let mut installed = state.games.installed.lock().await;
     let record = installed.get_mut(&server, game_id).ok_or("This game is not installed.")?;
-    record.launch = Some(LaunchTarget { exe, args: args.trim().to_string(), working_dir: String::new() });
+    let working_dir =
+        record.launch.as_ref().filter(|prev| prev.exe == exe).map(|prev| prev.working_dir.clone()).unwrap_or_default();
+    record.launch = Some(LaunchTarget { exe, args: args.trim().to_string(), working_dir });
     installed.save(&state.games.installed_path).map_err(|e| format!("{e:#}"))
 }
 

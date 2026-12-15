@@ -9,7 +9,7 @@
   import ClientConnect from './pages/ClientConnect.svelte';
   import ClientProblem from './pages/ClientProblem.svelte';
   import ClientSettings from './pages/ClientSettings.svelte';
-  import { initClient, isActive, local } from './lib/client.svelte';
+  import { initClient, isActive, local, phaseLabel, resetClient } from './lib/client.svelte';
   import Devices from './pages/Devices.svelte';
   import Docs from './pages/Docs.svelte';
   import Game from './pages/Game.svelte';
@@ -51,12 +51,17 @@
 
   onMount(loadSession);
 
-  // In the desktop client, follow installs once connected.
+  // In the desktop client, follow installs once connected and clear on disconnect.
   $effect(() => {
     if (isTauri && session.me) initClient();
+    else if (isTauri) resetClient();
   });
 
-  const installing = $derived(Object.values(local.jobs).filter((j) => isActive(j)));
+  const installing = $derived(
+    Object.values(local.jobs)
+      .filter((j) => isActive(j))
+      .sort((a, b) => Number(a.phase === 'queued') - Number(b.phase === 'queued')),
+  );
 
   // Signed-in users have no business on the login page.
   $effect(() => {
@@ -115,7 +120,7 @@
         {#if installing.length}
           {@const first = installing[0]!}
           <a class="installing small" href={href(`/games/${first.game_id}`)}>
-            {first.title}: {first.total && first.phase === 'downloading' ? `${Math.floor((first.done / first.total) * 100)}%` : first.phase}
+            {first.title}: {first.total && first.phase === 'downloading' ? `${Math.floor((first.done / first.total) * 100)}%` : phaseLabel[first.phase]}
             {#if installing.length > 1}(+{installing.length - 1}){/if}
           </a>
         {/if}

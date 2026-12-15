@@ -283,7 +283,9 @@ pub async fn disconnect(state: State<'_, ClientState>) -> CommandResult<()> {
     inner.token = None;
     inner.pending = None;
     inner.config.device_id = None;
-    inner.config.save(&state.config_path).map_err(|e| e.to_string())
+    inner.config.save(&state.config_path).map_err(|e| e.to_string())?;
+    state.games.clear_inactive_jobs();
+    Ok(())
 }
 
 /// Opens a page of the connected (or connecting) server in the browser.

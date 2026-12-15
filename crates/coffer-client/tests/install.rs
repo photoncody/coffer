@@ -182,3 +182,51 @@ async fn cancelled_install_keeps_the_partial_download_only() {
     assert_eq!(err.to_string(), "cancelled");
     assert!(!root.path().join("Tiny Game").exists());
 }
+
+#[tokio::test]
+async fn unexpected_416_on_fresh_download_fails_instead_of_looping() {
+    let app = axum::Router::new()
+        .route("/file", axum::routing::get(|| async { axum::http::StatusCode::RANGE_NOT_SATISFIABLE }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/file", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let http = reqwest::Client::new();
+    let err = Download {
+        http: &http,
+        url,
+        token: "t",
+        dest: dir.path().join("1.zip"),
+        cancel: Arc::new(AtomicBool::new(false)),
+    }
+    .run(|_, _| {})
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("416"), "unexpected error: {err}");
+}
+
+#[tokio::test]
+async fn failed_extraction_cleans_up_completed_archive() {
+    let server = server().await;
+    let mut game = game(&server).await;
+    // Corrupt the format expectation so extraction fails after download completes.
+    game.summary.format = coffer_core::filename::ArchiveFormat::SevenZip;
+    let root = tempfile::tempdir().unwrap();
+    let err = InstallJob {
+        http: reqwest::Client::new(),
+        server_url: server.url.clone(),
+        token: server.token.clone(),
+        game,
+        install_root: root.path().to_path_buf(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        report: Arc::new(|_, _, _, _| {}),
+    }
+    .run()
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("7z"), "unexpected error: {err}");
+    assert!(!root.path().join(".coffer-temp").exists());
+}

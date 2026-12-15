@@ -124,19 +124,22 @@ impl InstallJob {
     pub async fn run(self) -> Result<InstalledGame> {
         let temp = temp_dir(&self.install_root, self.game.summary.id);
         let extracted = temp.join("extracted");
-        let result = self.run_inner(&temp, &extracted).await;
+        let archive = temp.join(format!("{}.{}", self.game.summary.id, self.game.summary.format.extension()));
+        let result = self.run_inner(&archive, &extracted).await;
         let _ = tokio::fs::remove_dir_all(&extracted).await;
+        let _ = tokio::fs::remove_file(&archive).await;
         if result.is_ok() {
             let _ = tokio::fs::remove_dir_all(&temp).await;
-            // Also the parent .coffer-temp, when no other game left files there.
-            if let Some(parent) = temp.parent() {
-                let _ = tokio::fs::remove_dir(parent).await;
-            }
+        }
+        // Remove the temp folder and .coffer-temp when nothing (e.g. a .part file) remains.
+        let _ = tokio::fs::remove_dir(&temp).await;
+        if let Some(parent) = temp.parent() {
+            let _ = tokio::fs::remove_dir(parent).await;
         }
         result
     }
 
-    async fn run_inner(&self, temp: &Path, extracted: &Path) -> Result<InstalledGame> {
+    async fn run_inner(&self, archive: &Path, extracted: &Path) -> Result<InstalledGame> {
         let game = &self.game;
         let id = game.summary.id;
         let size = game.summary.size_bytes.max(0) as u64;
@@ -146,8 +149,7 @@ impl InstallJob {
             .with_context(|| format!("cannot create the install folder {}", self.install_root.display()))?;
 
         // Room for the archive, the extracted files and the installed game.
-        let archive = temp.join(format!("{id}.{}", format.extension()));
-        let already = tokio::fs::metadata(download_part(&archive)).await.map(|m| m.len()).unwrap_or(0);
+        let already = tokio::fs::metadata(download_part(archive)).await.map(|m| m.len()).unwrap_or(0);
         let factor = if game.summary.kind == GameKind::WindowsPortable { 2 } else { 3 };
         let needed = size.saturating_mul(factor).saturating_sub(already);
         if let Some(free) = platform::free_space(&self.install_root)
@@ -169,7 +171,7 @@ impl InstallJob {
             http: &self.http,
             url: format!("{}/api/v1/games/{id}/download", self.server_url),
             token: &self.token,
-            dest: archive.clone(),
+            dest: archive.to_path_buf(),
             cancel: self.cancel.clone(),
         }
         .run(move |done, total| {
@@ -185,7 +187,7 @@ impl InstallJob {
         let _ = tokio::fs::remove_dir_all(extracted).await;
         {
             let (archive, extracted, cancel, report) =
-                (archive.clone(), extracted.to_path_buf(), self.cancel.clone(), self.report.clone());
+                (archive.to_path_buf(), extracted.to_path_buf(), self.cancel.clone(), self.report.clone());
             tokio::task::spawn_blocking(move || {
                 let mut last_sent = std::time::Instant::now();
                 let mut progress = |done: u64, total: u64| {
@@ -199,7 +201,7 @@ impl InstallJob {
             .await??;
         }
         // The archive is no longer needed; free the space before installing.
-        let _ = tokio::fs::remove_file(&archive).await;
+        let _ = tokio::fs::remove_file(archive).await;
 
         // 3. Install.
         let target = pick_target(&self.install_root, &game.summary.title);
