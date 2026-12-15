@@ -1,0 +1,5 @@
+# Link the C runtime statically on Windows, so the client (and the RAR
+# library compiled into it) runs on PCs without the Visual C++
+# Redistributable installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
