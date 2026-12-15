@@ -1,0 +1,86 @@
+// State of the desktop client: installs in progress and installed games.
+// Only used inside the Coffer client (isTauri).
+
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { isTauri } from './api';
+
+export type Phase = 'queued' | 'downloading' | 'extracting' | 'installing' | 'finishing' | 'done' | 'failed' | 'cancelled';
+
+export interface JobStatus {
+  game_id: number;
+  title: string;
+  phase: Phase;
+  done: number;
+  total: number;
+  message: string | null;
+}
+
+export interface LaunchTarget {
+  exe: string;
+  args: string;
+  working_dir: string;
+}
+
+export interface InstalledGame {
+  game_id: number;
+  title: string;
+  version: string | null;
+  install_dir: string;
+  launch: LaunchTarget | null;
+  size_bytes: number;
+  installed_at: number;
+  last_played_at: number | null;
+  play_seconds: number;
+  running: boolean;
+}
+
+export interface ClientSettings {
+  install_dir: string;
+  is_default: boolean;
+  free_bytes: number | null;
+}
+
+export const local = $state({
+  jobs: {} as Record<number, JobStatus>,
+  installed: {} as Record<number, InstalledGame>,
+});
+
+let started = false;
+
+export function isActive(job: JobStatus | undefined): job is JobStatus {
+  return !!job && !['done', 'failed', 'cancelled'].includes(job.phase);
+}
+
+export async function refreshInstalled() {
+  const list = await invoke<InstalledGame[]>('installed_games');
+  local.installed = Object.fromEntries(list.map((g) => [g.game_id, g]));
+}
+
+/** Loads the current state and follows changes. Safe to call repeatedly. */
+export async function initClient() {
+  if (!isTauri || started) return;
+  started = true;
+  await listen<JobStatus>('install-progress', (e) => {
+    local.jobs[e.payload.game_id] = e.payload;
+  });
+  await listen('installed-changed', () => refreshInstalled());
+  await listen<number>('game-started', (e) => {
+    const game = local.installed[e.payload];
+    if (game) game.running = true;
+  });
+  await listen('game-exited', () => refreshInstalled());
+  await refreshInstalled();
+  for (const job of await invoke<JobStatus[]>('install_jobs')) local.jobs[job.game_id] = job;
+}
+
+export const phaseLabel: Record<Phase, string> = {
+  queued: 'Waiting',
+  downloading: 'Downloading',
+  extracting: 'Unpacking',
+  installing: 'Installing',
+  finishing: 'Finishing',
+  done: 'Installed',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+};

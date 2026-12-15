@@ -16,14 +16,15 @@ use crate::config::ClientConfig;
 use crate::secrets::SecretStore;
 
 pub struct ClientState {
-    http: reqwest::Client,
-    config_path: PathBuf,
+    pub(crate) http: reqwest::Client,
+    pub(crate) config_path: PathBuf,
     secrets: SecretStore,
-    inner: Mutex<Inner>,
+    pub(crate) inner: Mutex<Inner>,
+    pub(crate) games: crate::games::GamesState,
 }
 
-struct Inner {
-    config: ClientConfig,
+pub(crate) struct Inner {
+    pub(crate) config: ClientConfig,
     token: Option<String>,
     pending: Option<PendingPair>,
 }
@@ -41,9 +42,11 @@ impl ClientState {
         let dir = app.path().app_config_dir()?;
         let config_path = dir.join("client.json");
         let config = ClientConfig::load(&config_path);
-        let secrets = SecretStore::new(dir);
+        let secrets = SecretStore::new(dir.clone());
         let token = config.server_url.as_deref().and_then(|s| secrets.load(s));
+        let default_install_dir = app.path().home_dir()?.join("Games");
         Ok(Self {
+            games: crate::games::GamesState::new(dir.join("installed.json"), default_install_dir),
             http: reqwest::Client::builder()
                 .user_agent(concat!("Coffer-Client/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(10))
@@ -55,7 +58,7 @@ impl ClientState {
     }
 
     /// The server URL and token, when connected.
-    async fn connection(&self) -> Option<(String, String)> {
+    pub(crate) async fn connection(&self) -> Option<(String, String)> {
         let inner = self.inner.lock().await;
         Some((inner.config.server_url.clone()?, inner.token.clone()?))
     }

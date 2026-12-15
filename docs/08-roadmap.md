@@ -2,16 +2,16 @@
 
 Coffer is built in stages. Each stage is usable on its own.
 
-## 1. Server and web UI (this release)
+## 1. Server and web UI (done)
 
 - Library scanning with GameVault-compatible file names, metadata and covers from IGDB.
 - Web UI: browse, search, download (resumable).
 - Single sign-on with group-based admin and user roles; local admin fallback.
 - Per-user library access, device pairing, Docker image.
 
-## 2. Install and launch from the client
+## 2. Install and launch from the client (done)
 
-- Download with resume and progress; verify the archive.
+- Download with resume and progress; check the size and free disk space.
 - Extract `.zip`, `.rar` and `.7z`.
 - Run GOG installers (Inno Setup) silently into a folder you choose; NSIS and MSI installers with their own silent options; fall back to the normal installer window for anything unknown.
 - Find the game's executable from the `goggame-*.info` file GOG installers leave behind, or let you pick it.

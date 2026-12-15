@@ -8,6 +8,8 @@
   import AdminUsers from './pages/AdminUsers.svelte';
   import ClientConnect from './pages/ClientConnect.svelte';
   import ClientProblem from './pages/ClientProblem.svelte';
+  import ClientSettings from './pages/ClientSettings.svelte';
+  import { initClient, isActive, local } from './lib/client.svelte';
   import Devices from './pages/Devices.svelte';
   import Docs from './pages/Docs.svelte';
   import Game from './pages/Game.svelte';
@@ -25,6 +27,7 @@
     | { name: 'admin-library' }
     | { name: 'docs'; slug: string | null }
     | { name: 'login' }
+    | { name: 'settings' }
     | { name: 'not-found' };
 
   function match(path: string): Route {
@@ -39,6 +42,7 @@
     m = path.match(/^\/docs\/([a-z0-9-]+)\/?$/);
     if (m) return { name: 'docs', slug: m[1]! };
     if (path === '/login') return { name: 'login' };
+    if (path === '/settings' && isTauri) return { name: 'settings' };
     return { name: 'not-found' };
   }
 
@@ -46,6 +50,13 @@
   const returnTo = $derived(router.path === '/login' ? '/' : router.path + (router.query.size ? `?${router.query}` : ''));
 
   onMount(loadSession);
+
+  // In the desktop client, follow installs once connected.
+  $effect(() => {
+    if (isTauri && session.me) initClient();
+  });
+
+  const installing = $derived(Object.values(local.jobs).filter((j) => isActive(j)));
 
   // Signed-in users have no business on the login page.
   $effect(() => {
@@ -97,7 +108,17 @@
             <a href={href('/admin/library')} class:active={route.name === 'admin-library'}>Library admin</a>
           {/if}
           <a href={href('/docs')} class:active={route.name === 'docs'}>Docs</a>
+          {#if isTauri}
+            <a href={href('/settings')} class:active={route.name === 'settings'}>Settings</a>
+          {/if}
         </nav>
+        {#if installing.length}
+          {@const first = installing[0]!}
+          <a class="installing small" href={href(`/games/${first.game_id}`)}>
+            {first.title}: {first.total && first.phase === 'downloading' ? `${Math.floor((first.done / first.total) * 100)}%` : first.phase}
+            {#if installing.length > 1}(+{installing.length - 1}){/if}
+          </a>
+        {/if}
         <div class="spacer"></div>
         <div class="user">
           <span class="muted small" title={session.me.email ?? ''}>
@@ -127,6 +148,8 @@
       <AdminLibrary />
     {:else if route.name === 'docs'}
       <Docs slug={route.slug} />
+    {:else if route.name === 'settings'}
+      <ClientSettings />
     {:else if route.name === 'not-found'}
       <NotFound />
     {/if}
@@ -192,6 +215,17 @@
   nav a.active {
     color: var(--text);
     background: var(--bg-hover);
+  }
+
+  .installing {
+    color: var(--accent-strong);
+    border: 1px solid rgb(224 164 58 / 40%);
+    border-radius: 999px;
+    padding: 2px 10px;
+    white-space: nowrap;
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .user {

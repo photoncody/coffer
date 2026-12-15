@@ -1,10 +1,10 @@
 # Windows client
 
-The Coffer client is a desktop app for Windows. It shows the same library as the web UI and will install games, launch them and sync their saves.
+The Coffer client is a desktop app for Windows. It shows the same library as the web UI, and installs, starts and removes games on your computer.
 
-> **Status:** this release of the client connects to your server and browses your library. Installing, launching and save sync come in the next releases; see the [Roadmap](08-roadmap.md).
+> **Status:** installing, playing and uninstalling work. Save sync comes next; see the [Roadmap](08-roadmap.md).
 
-## Install
+## Install the client
 
 Download the installer (`Coffer_x.y.z_x64-setup.exe`, or the `.msi`) from the project's releases page and run it. The client needs the Microsoft Edge WebView2 runtime, which Windows 10 and 11 already include; the installer fetches it if it is missing.
 
@@ -14,12 +14,44 @@ Download the installer (`Coffer_x.y.z_x64-setup.exe`, or the `.msi`) from the pr
 2. Your browser opens a page on the server. Sign in if asked (single sign-on or the local admin both work).
 3. Check that the code on the page matches the code in the client, and choose **Approve**.
 
-The client is now connected to your account. It keeps a device token in Windows Credential Manager, so you won't need to sign in again.
+The client keeps a device token in Windows Credential Manager, so you won't need to sign in again. If the browser doesn't open, open `<server>/pair` on any device where you're signed in and type the code.
+
+## Installing a game
+
+Open a game and choose **Install**. The client then:
+
+1. **Downloads** the archive. If the download is interrupted (or you cancel it), the next attempt continues where it stopped.
+2. **Unpacks** it. `.zip`, `.7z` and `.rar` are supported.
+3. **Installs** it:
+   - An archive with an **installer** inside (GOG's `setup_*.exe`, other Inno Setup or NSIS installers, or an `.msi`) is installed silently into its own folder. Windows usually asks for permission when the installer starts; that prompt is Windows', not Coffer's.
+   - An installer Coffer doesn't recognise opens normally; the client tells you which folder to choose.
+   - A **portable** game is moved into its folder.
+4. **Finds the program** that starts the game, from the `goggame-*.info` file GOG installers leave behind, or by looking at the game's executables.
+
+Games go into `Games` in your user folder by default, one folder per game. Change it under **Settings**; games already installed stay where they are. While installing, temporary files are kept in a `.coffer-temp` folder inside the install folder (on the same disk, so moving a portable game is instant) and removed afterwards. The client checks for free space first: about three times the archive size for installers, twice for portable games.
+
+Installs run one at a time; the top bar shows the current one.
+
+## Playing
+
+Choose **Play**. The client notices when the game closes and records when you last played and for how long (save sync will hook in at that moment).
+
+If the wrong program starts, or none was found, open **Launch options** on the game's page and pick the right executable. You can also add command-line arguments there.
+
+Some games start through a small launcher that exits right away; for those, the play time is not accurate yet.
+
+## Uninstalling
+
+Choose **Uninstall** on the game's page. The game's own uninstaller runs (silently) if it has one, and then the rest of the folder is deleted. Saves stored inside the game folder are deleted with it.
+
+As a safety measure, Coffer only deletes folders it installed itself: each one contains a `.coffer-install.json` file, and a folder without it is left alone.
 
 ## Remove a computer
 
-In the client, choose **Disconnect**. Or, from any browser, open **Devices** and choose **Remove** next to the computer. The client then has to be connected again.
+In the client, choose **Disconnect**. Or, from any browser, open **Devices** and choose **Remove** next to the computer. Installed games stay on the disk.
 
-## Pairing without the browser opening
+## Troubleshooting
 
-If the browser doesn't open (for example on a machine without a default browser), open `<server>/pair` on any device where you're signed in and type the code shown in the client.
+- **"The installer stopped with error code …"**: the game's own installer failed. Common causes are a declined Windows permission prompt, an antivirus blocking the installer, or a damaged archive. Try installing again; the download is not repeated if it finished.
+- **"Not enough disk space"**: free up space or choose another install folder under **Settings**.
+- **The game doesn't start**: check **Launch options**. Some games need their redistributables (DirectX, Visual C++), which GOG installers usually include in a `__redist` folder.
