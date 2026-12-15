@@ -1,0 +1,35 @@
+[package]
+name = "coffer-client"
+description = "Coffer desktop client: installs games from a Coffer server and syncs their saves"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "coffer-client"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+coffer-core.workspace = true
+anyhow.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+open = "5"
+tauri = { version = "2", features = [] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[features]
+# Serve the bundled UI instead of the Vite dev server. The Tauri CLI turns
+# this on for its builds; plain `cargo build` needs `--features custom-protocol`.
+custom-protocol = ["tauri/custom-protocol"]

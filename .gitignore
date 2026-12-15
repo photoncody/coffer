@@ -1,0 +1,10 @@
+/target
+/data
+/dev-data
+node_modules/
+/web/dist
+.env
+*.db
+*.db-shm
+*.db-wal
+/crates/coffer-client/gen

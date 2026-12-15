@@ -1,0 +1,157 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import Cover from '../components/Cover.svelte';
+  import { api, errorMessage } from '../lib/api';
+  import { formatBytes } from '../lib/format';
+  import { href } from '../lib/router.svelte';
+  import { session } from '../lib/session.svelte';
+  import type { GameSummary } from '../lib/types';
+
+  let games = $state<GameSummary[]>([]);
+  let loading = $state(true);
+  let error = $state('');
+  let search = $state(sessionStorage.getItem('coffer.search') ?? '');
+  let sort = $state<'title' | 'added' | 'size' | 'year'>((localStorage.getItem('coffer.sort') as 'title') ?? 'title');
+
+  $effect(() => {
+    sessionStorage.setItem('coffer.search', search);
+    localStorage.setItem('coffer.sort', sort);
+  });
+
+  const shown = $derived.by(() => {
+    const terms = search.toLowerCase().split(/\s+/).filter(Boolean);
+    const list = games.filter((g) => {
+      const haystack = `${g.title} ${g.genres.join(' ')} ${g.release_year ?? ''}`.toLowerCase();
+      return terms.every((t) => haystack.includes(t));
+    });
+    const by = {
+      title: (a: GameSummary, b: GameSummary) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }),
+      added: (a: GameSummary, b: GameSummary) => b.added_at - a.added_at,
+      size: (a: GameSummary, b: GameSummary) => b.size_bytes - a.size_bytes,
+      year: (a: GameSummary, b: GameSummary) => (b.release_year ?? 0) - (a.release_year ?? 0),
+    }[sort];
+    return list.sort(by);
+  });
+
+  const totalSize = $derived(games.reduce((sum, g) => sum + g.size_bytes, 0));
+
+  onMount(async () => {
+    try {
+      games = await api<GameSummary[]>('GET', '/games');
+    } catch (e) {
+      error = errorMessage(e);
+    } finally {
+      loading = false;
+    }
+  });
+</script>
+
+<div class="head row">
+  <div>
+    <h1>Library</h1>
+    {#if !loading && !error}
+      <p class="muted small">{games.length} games · {formatBytes(totalSize)}</p>
+    {/if}
+  </div>
+  <div class="spacer"></div>
+  <input type="search" placeholder="Search titles and genres" bind:value={search} aria-label="Search the library" />
+  <select bind:value={sort} aria-label="Sort by">
+    <option value="title">Title</option>
+    <option value="added">Recently added</option>
+    <option value="year">Release year</option>
+    <option value="size">Size</option>
+  </select>
+</div>
+
+{#if loading}
+  <p class="muted">Loading the library…</p>
+{:else if error}
+  <div class="alert">{error}</div>
+{:else if games.length === 0}
+  <div class="empty card">
+    <h2>No games yet</h2>
+    {#if session.me?.is_admin}
+      <p>
+        Put <code>.zip</code>, <code>.rar</code> or <code>.7z</code> archives in the library folder, then run a scan from
+        <a href={href('/admin/library')}>Library admin</a>.
+      </p>
+    {:else if session.me?.library_access === 'selected'}
+      <p>An administrator hasn't shared any games with you yet.</p>
+    {:else}
+      <p>The library is empty.</p>
+    {/if}
+  </div>
+{:else if shown.length === 0}
+  <p class="empty">No games match “{search}”.</p>
+{:else}
+  <ul class="grid">
+    {#each shown as game (game.id)}
+      <li>
+        <a class="tile" href={href(`/games/${game.id}`)}>
+          <Cover {game} />
+          <div class="title" title={game.title}>{game.title}</div>
+          <div class="meta muted small">
+            {game.release_year ?? ''}
+            {#if game.early_access}<span class="badge accent">Early access</span>{/if}
+          </div>
+        </a>
+      </li>
+    {/each}
+  </ul>
+{/if}
+
+<style>
+  .head {
+    margin-bottom: 20px;
+  }
+
+  .head h1 {
+    margin-bottom: 0;
+  }
+
+  .head p {
+    margin: 4px 0 0;
+  }
+
+  input[type='search'] {
+    width: min(320px, 100%);
+  }
+
+  .grid {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 20px;
+  }
+
+  .tile {
+    display: block;
+    color: var(--text);
+    border-radius: 10px;
+    padding: 6px;
+    margin: -6px;
+    transition: background 0.15s;
+  }
+
+  .tile:hover {
+    background: var(--bg-hover);
+    text-decoration: none;
+  }
+
+  .title {
+    margin-top: 8px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .meta {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    min-height: 1.4em;
+  }
+</style>

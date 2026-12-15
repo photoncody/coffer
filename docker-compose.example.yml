@@ -1,0 +1,37 @@
+# Copy to docker-compose.yml, fill in the values, then: docker compose up -d
+# Every setting is explained in docs/02-configuration.md.
+services:
+  coffer:
+    image: ghcr.io/photoncody/coffer:latest
+    container_name: coffer
+    restart: unless-stopped
+    # Must be able to read the games and write ./data (create it first:
+    #   mkdir data && sudo chown 1000:1000 data).
+    user: "1000:1000"
+    ports:
+      - "8080:8080"
+    environment:
+      COFFER_BASE_URL: https://coffer.example.com
+
+      # Single sign-on (docs/03-authentik.md)
+      COFFER_OIDC_ISSUER: https://auth.example.com/application/o/coffer/
+      COFFER_OIDC_CLIENT_ID: change-me
+      COFFER_OIDC_CLIENT_SECRET: change-me
+      COFFER_OIDC_ADMIN_GROUP: coffer-admins
+      COFFER_OIDC_USER_GROUP: coffer-users
+      COFFER_OIDC_BUTTON_LABEL: Sign in with Authentik
+
+      # Fallback admin login for when single sign-on is down (12+ characters)
+      COFFER_ADMIN_PASSWORD: change-me-to-a-long-password
+
+      # Covers and descriptions (docs/05-igdb.md)
+      # COFFER_IGDB_CLIENT_ID: change-me
+      # COFFER_IGDB_CLIENT_SECRET: change-me
+
+      # Your reverse proxy's address or network (docs/04-reverse-proxy.md)
+      # COFFER_TRUSTED_PROXIES: 172.16.0.0/12
+
+      TZ: Etc/UTC
+    volumes:
+      - /path/to/your/games:/games:ro
+      - ./data:/data

@@ -1,0 +1,120 @@
+export type GameKind = 'unknown' | 'windows_setup' | 'windows_portable' | 'linux_setup' | 'linux_portable';
+
+export interface ServerStatus {
+  name: string;
+  version: string;
+  api_version: number;
+  oidc_enabled: boolean;
+  oidc_button_label: string;
+  local_login_enabled: boolean;
+  metadata_enabled: boolean;
+}
+
+export interface Me {
+  id: number;
+  username: string;
+  display_name: string | null;
+  email: string | null;
+  auth_source: 'oidc' | 'local';
+  is_admin: boolean;
+  library_access: 'all' | 'selected';
+}
+
+export interface GameSummary {
+  id: number;
+  title: string;
+  kind: GameKind;
+  format: 'zip' | 'rar' | '7z';
+  version: string | null;
+  release_year: number | null;
+  early_access: boolean;
+  size_bytes: number;
+  genres: string[];
+  cover_version: number | null;
+  added_at: number;
+  present: boolean;
+}
+
+export interface GameDetail extends GameSummary {
+  file_name: string;
+  no_cache: boolean;
+  description: string | null;
+  developers: string[];
+  publishers: string[];
+  first_release_date: number | null;
+  igdb_id: number | null;
+  igdb_url: string | null;
+  metadata_status: 'pending' | 'matched' | 'not_found' | 'error';
+  metadata_locked: boolean;
+}
+
+export interface Device {
+  id: number;
+  name: string;
+  platform: string | null;
+  created_at: number;
+  last_seen_at: number | null;
+  last_ip: string | null;
+  current: boolean;
+}
+
+export interface PendingPair {
+  user_code: string;
+  device_name: string;
+  platform: string | null;
+}
+
+export interface AdminUserItem {
+  id: number;
+  username: string;
+  display_name: string | null;
+  email: string | null;
+  auth_source: 'oidc' | 'local';
+  is_admin: boolean;
+  disabled: boolean;
+  library_access: 'all' | 'selected';
+  created_at: number;
+  last_login_at: number | null;
+  device_count: number;
+  granted_games: number;
+}
+
+export interface ScanStatus {
+  running: boolean;
+  last_started_at: number | null;
+  last_finished_at: number | null;
+  last_error: string | null;
+  last_found: number;
+  last_added: number;
+  last_missing: number;
+}
+
+export interface LibraryInfo {
+  root: string;
+  scan: ScanStatus;
+  scan_interval_minutes: number | null;
+  games: { present: number; missing: number; total_size_bytes: number };
+  metadata: {
+    enabled: boolean;
+    counts: Record<string, number>;
+    unmatched: { id: number; title: string; status: string }[];
+  };
+  missing_games: { id: number; path: string }[];
+}
+
+export interface Candidate {
+  igdb_id: number;
+  name: string;
+  year: number | null;
+  cover_url: string | null;
+  summary: string | null;
+}
+
+export interface DocEntry {
+  slug: string;
+  title: string;
+}
+
+export interface DocPage extends DocEntry {
+  html: string;
+}
