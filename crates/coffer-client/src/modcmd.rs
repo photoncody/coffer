@@ -33,29 +33,35 @@ fn emit<R: Runtime>(app: &AppHandle<R>, game_id: i64, mod_id: i64, phase: &'stat
 
 async fn installed(state: &ClientState, game_id: i64) -> CommandResult<(String, InstalledGame)> {
     let server = state.inner.lock().await.config.server_url.clone().ok_or("Not connected to a server.")?;
-    let game =
-        state.games.installed.lock().await.get(&server, game_id).cloned().ok_or("This game is not installed.")?;
+    let game = state.games.installed.get(&server, game_id).await.ok_or("This game is not installed.")?;
     Ok((server, game))
 }
 
 /// Marks the game busy so it can't be started, uninstalled or modded twice
 /// while mod files are being changed.
-async fn claim(state: &ClientState, game_id: i64) -> CommandResult<()> {
-    if !state.games.running.lock().await.insert(game_id) {
+fn claim(state: &ClientState, server: &str, game_id: i64) -> CommandResult<()> {
+    if !state.games.busy.claim(server, game_id) {
         return Err("Close the game (or wait for its saves to sync) first.".into());
     }
     Ok(())
 }
 
-async fn release(state: &ClientState, game_id: i64) {
-    state.games.running.lock().await.remove(&game_id);
+fn release(state: &ClientState, server: &str, game_id: i64) {
+    state.games.busy.release(server, game_id);
 }
 
 async fn store_mods(state: &ClientState, server: &str, game_id: i64, list: Vec<InstalledMod>) -> CommandResult<()> {
-    let mut all = state.games.installed.lock().await;
-    let record = all.get_mut(server, game_id).ok_or("This game is not installed.")?;
-    record.mods = list;
-    all.save(&state.games.installed_path).map_err(|e| format!("{e:#}"))
+    state
+        .games
+        .installed
+        .update(|all| {
+            let record = all.get_mut(server, game_id).ok_or("This game is not installed.")?;
+            record.mods = list;
+            Ok::<(), &str>(())
+        })
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .map_err(String::from)
 }
 
 /// Installs a mod, or updates it when an older revision is installed.
@@ -67,9 +73,9 @@ pub async fn install_mod<R: Runtime>(
     mod_id: i64,
 ) -> CommandResult<()> {
     let (server, game) = installed(&state, game_id).await?;
-    claim(&state, game_id).await?;
+    claim(&state, &server, game_id)?;
     let result = install(&app, &state, &server, &game, mod_id).await;
-    release(&state, game_id).await;
+    release(&state, &server, game_id);
     match &result {
         Ok(()) => emit(&app, game_id, mod_id, "done", None),
         Err(e) => emit(&app, game_id, mod_id, "error", Some(e.clone())),
@@ -187,7 +193,7 @@ pub async fn remove_mod<R: Runtime>(
 ) -> CommandResult<()> {
     let (server, game) = installed(&state, game_id).await?;
     let installed_mod = game.mods.iter().find(|m| m.mod_id == mod_id).cloned().ok_or("This mod is not installed.")?;
-    claim(&state, game_id).await?;
+    claim(&state, &server, game_id)?;
     emit(&app, game_id, mod_id, "removing", None);
     let dir = game.install_dir.clone();
     let files = installed_mod.files.clone();
@@ -198,11 +204,11 @@ pub async fn remove_mod<R: Runtime>(
     if result.is_ok() {
         let list = game.mods.iter().filter(|m| m.mod_id != mod_id).cloned().collect();
         if let Err(e) = store_mods(&state, &server, game_id, list).await {
-            release(&state, game_id).await;
+            release(&state, &server, game_id);
             return Err(e);
         }
     }
-    release(&state, game_id).await;
+    release(&state, &server, game_id);
     match &result {
         Ok(()) => emit(&app, game_id, mod_id, "done", None),
         Err(e) => emit(&app, game_id, mod_id, "error", Some(e.clone())),

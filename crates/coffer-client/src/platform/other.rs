@@ -51,3 +51,13 @@ pub fn save_environment(install_dir: &Path) -> coffer_core::saves::SaveEnvironme
         win_dir: None,
     }
 }
+
+/// Steam's folder and program. Only looked up on Windows so far.
+pub fn steam_install() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    None
+}
+
+/// Whether Steam is running. Only checked on Windows so far.
+pub fn steam_running() -> bool {
+    false
+}

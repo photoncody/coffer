@@ -23,6 +23,9 @@ pub struct SyncEvent {
 }
 
 fn emit<R: Runtime>(app: &AppHandle<R>, game_id: i64, phase: &'static str, message: Option<String>) {
+    if let Some(launcher) = app.try_state::<crate::steamcmd::Launcher>() {
+        launcher.on_sync(app, phase, message.as_deref());
+    }
     let _ = app.emit("save-sync", SyncEvent { game_id, phase, message });
 }
 
@@ -45,13 +48,18 @@ async fn ask<R: Runtime>(
     let (app, title, first, second, later) =
         (app.clone(), title.to_string(), first.to_string(), second.to_string(), later.to_string());
     tauri::async_runtime::spawn_blocking(move || {
-        let result = app
+        let mut dialog = app
             .dialog()
             .message(message)
             .title(title)
             .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::YesNoCancelCustom(first.clone(), second.clone(), later))
-            .blocking_show_with_result();
+            .buttons(MessageDialogButtons::YesNoCancelCustom(first.clone(), second.clone(), later));
+        // In front of the status window of a game started from Steam.
+        if let Some(window) = app.get_webview_window(crate::steamcmd::LAUNCH_WINDOW) {
+            let _ = window.show();
+            dialog = dialog.parent(&window);
+        }
+        let result = dialog.blocking_show_with_result();
         match result {
             MessageDialogResult::Yes => Choice::First,
             MessageDialogResult::No => Choice::Second,
@@ -68,12 +76,17 @@ async fn confirm<R: Runtime>(app: &AppHandle<R>, title: &str, message: String, o
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let (app, title, ok) = (app.clone(), title.to_string(), ok.to_string());
     tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
+        let mut dialog = app
+            .dialog()
             .message(message)
             .title(title)
             .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(ok, "Cancel".to_string()))
-            .blocking_show()
+            .buttons(MessageDialogButtons::OkCancelCustom(ok, "Cancel".to_string()));
+        if let Some(window) = app.get_webview_window(crate::steamcmd::LAUNCH_WINDOW) {
+            let _ = window.show();
+            dialog = dialog.parent(&window);
+        }
+        dialog.blocking_show()
     })
     .await
     .unwrap_or(false)
@@ -120,11 +133,15 @@ fn make_sync<'a>(
 }
 
 async fn store_state(state: &ClientState, server: &str, game_id: i64, sync: SyncState) {
-    let mut installed = state.games.installed.lock().await;
-    if let Some(record) = installed.get_mut(server, game_id) {
-        record.save_sync = sync;
-    }
-    let _ = installed.save(&state.games.installed_path);
+    let _ = state
+        .games
+        .installed
+        .update(|installed| {
+            if let Some(record) = installed.get_mut(server, game_id) {
+                record.save_sync = sync;
+            }
+        })
+        .await;
 }
 
 /// Runs before the game starts. Returns `Err` when the user chose not to
@@ -288,7 +305,7 @@ pub async fn upload<R: Runtime>(
 /// Called when the game has exited.
 pub async fn after_exit<R: Runtime>(app: &AppHandle<R>, server: &str, game_id: i64) {
     let state = app.state::<ClientState>();
-    let Some(game) = state.games.installed.lock().await.get(server, game_id).cloned() else { return };
+    let Some(game) = state.games.installed.get(server, game_id).await else { return };
     if game.save_sync.enabled {
         let _ = upload(app, &state, &game).await;
     }
@@ -296,22 +313,21 @@ pub async fn after_exit<R: Runtime>(app: &AppHandle<R>, server: &str, game_id: i
 
 async fn installed(state: &ClientState, game_id: i64) -> CommandResult<(String, InstalledGame)> {
     let server = state.inner.lock().await.config.server_url.clone().ok_or("Not connected to a server.")?;
-    let game =
-        state.games.installed.lock().await.get(&server, game_id).cloned().ok_or("This game is not installed.")?;
+    let game = state.games.installed.get(&server, game_id).await.ok_or("This game is not installed.")?;
     Ok((server, game))
 }
 
 /// Marks the game busy (as if running) for the duration of a manual sync,
 /// so it can't be started, uninstalled or synced twice meanwhile.
-async fn claim(state: &ClientState, game_id: i64) -> CommandResult<()> {
-    if !state.games.running.lock().await.insert(game_id) {
+fn claim(state: &ClientState, server: &str, game_id: i64) -> CommandResult<()> {
+    if !state.games.busy.claim(server, game_id) {
         return Err("The game is running or its saves are being synced. Try again when it is done.".into());
     }
     Ok(())
 }
 
-async fn release(state: &ClientState, game_id: i64) {
-    state.games.running.lock().await.remove(&game_id);
+fn release(state: &ClientState, server: &str, game_id: i64) {
+    state.games.busy.release(server, game_id);
 }
 
 #[tauri::command]
@@ -329,10 +345,10 @@ pub async fn sync_saves_now<R: Runtime>(
     state: State<'_, ClientState>,
     game_id: i64,
 ) -> CommandResult<String> {
-    let (_, game) = installed(&state, game_id).await?;
-    claim(&state, game_id).await?;
+    let (server, game) = installed(&state, game_id).await?;
+    claim(&state, &server, game_id)?;
     let result = upload(&app, &state, &game).await;
-    release(&state, game_id).await;
+    release(&state, &server, game_id);
     result
 }
 
@@ -346,9 +362,9 @@ pub async fn restore_save_version<R: Runtime>(
     snapshot_id: i64,
 ) -> CommandResult<()> {
     let (server, game) = installed(&state, game_id).await?;
-    claim(&state, game_id).await?;
+    claim(&state, &server, game_id)?;
     let result = restore_version(&app, &state, &server, &game, snapshot_id).await;
-    release(&state, game_id).await;
+    release(&state, &server, game_id);
     result
 }
 

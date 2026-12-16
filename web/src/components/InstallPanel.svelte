@@ -2,7 +2,16 @@
   import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
   import { ask, errorMessage } from '../lib/api';
-  import { isActive, local, phaseLabel, refreshInstalled, type ClientSettings } from '../lib/client.svelte';
+  import {
+    addToSteam,
+    isActive,
+    local,
+    phaseLabel,
+    refreshInstalled,
+    refreshSteam,
+    removeFromSteam,
+    type ClientSettings,
+  } from '../lib/client.svelte';
   import { formatBytes, timeAgo } from '../lib/format';
   import { href } from '../lib/router.svelte';
   import type { GameDetail } from '../lib/types';
@@ -15,6 +24,7 @@
   const installed = $derived(local.installed[game.id]);
   const active = $derived(isActive(job));
   const percent = $derived(job && job.total > 0 ? Math.min(100, Math.floor((job.done / job.total) * 100)) : null);
+  const inSteam = $derived(!!local.steam?.games.includes(game.id));
   const updateAvailable = $derived(
     !!installed && !!game.version && !!installed.version && installed.version !== game.version,
   );
@@ -58,6 +68,7 @@
   });
   const play = () => run(() => invoke('launch_game', { gameId: game.id }));
   const openFolder = () => run(() => invoke('open_game_folder', { gameId: game.id }));
+  const toggleSteam = () => run(() => (inSteam ? removeFromSteam(game.id) : addToSteam([game.id])));
 
   async function uninstall() {
     if (!(await ask(`Uninstall ${game.title}? Its folder is deleted, including any saves stored inside it.`, 'Uninstall')))
@@ -65,6 +76,7 @@
     run(async () => {
       await invoke('uninstall_game', { gameId: game.id });
       await refreshInstalled();
+      await refreshSteam();
       showLaunch = false;
     });
   }
@@ -106,6 +118,19 @@
         {syncing ? 'Syncing saves…' : installed.running ? 'Running' : 'Play'}
       </button>
       <button class="btn" type="button" onclick={openFolder}>Open folder</button>
+      {#if local.steam?.found}
+        <button
+          class="btn"
+          type="button"
+          onclick={toggleSteam}
+          disabled={busy || (!inSteam && !installed.launch)}
+          title={inSteam
+            ? 'Remove the shortcut that starts this game through Coffer from Steam'
+            : 'Add a shortcut to Steam that starts this game through Coffer, with Steam Input and save sync'}
+        >
+          {inSteam ? 'Remove from Steam' : 'Add to Steam'}
+        </button>
+      {/if}
       <button class="btn danger" type="button" onclick={uninstall} disabled={busy || syncing || installed.running}>Uninstall</button>
     </div>
     <p class="muted small">

@@ -2,7 +2,7 @@
 
 The Coffer client is a desktop app for Windows. It shows the same library as the web UI, and installs, starts and removes games on your computer.
 
-> **Status:** installing, playing, uninstalling, save sync and mods work; see the [Roadmap](10-roadmap.md).
+> **Status:** installing, playing, uninstalling, save sync, mods and Steam shortcuts work; see the [Roadmap](10-roadmap.md).
 
 ## Install the client
 
@@ -47,6 +47,20 @@ Choose **Play**. Before the game starts, the client brings its saves up to date 
 If the wrong program starts, or none was found, open **Launch options** on the game's page and pick the right executable. You can also add command-line arguments there.
 
 Some games start through a small launcher that exits right away; for those, the play time is not accurate yet.
+
+## Playing through Steam
+
+To use a Steam Controller, Steam Input or Big Picture with a Coffer game, add it to Steam: choose **Add to Steam** on the game's page, or **Add all installed games to Steam** under **Settings**. The game then appears in your Steam library with its cover.
+
+The Steam shortcut starts Coffer, not the game directly. Coffer shows a small window while it brings the saves up to date, starts the game and hides; when the game closes, it uploads the saves and exits. Saves sync exactly as with **Play**, and Steam counts the game as running the whole time, so Steam Input and the overlay work. If the saves changed in two places, the same question as with **Play** appears; with a controller, Steam Input's desktop layout works it like a mouse.
+
+Good to know:
+
+- **Steam closes for a moment.** Steam rewrites its list of games when it exits, so Coffer can only change it while Steam is closed. If Steam is open, Coffer asks, closes it, adds the games and starts Steam again.
+- **The account.** Games are added for the Steam account that signed in most recently on this PC.
+- **Uninstalling** a game removes its Steam shortcut too: right away if Steam is closed, otherwise the next time Coffer starts while Steam is closed. Coffer also points its shortcuts at the right program if Coffer moved. It never changes shortcuts it didn't create, and keeps a copy of Steam's original list as `shortcuts.vdf.coffer-backup` in the account's `userdata\<id>\config` folder.
+- **While a game runs from Steam**, the Coffer window shows it as running, and it can't be started, uninstalled or synced from there until it closes.
+- Games that need administrator rights to start get Steam Input but not the overlay.
 
 ## Uninstalling
 

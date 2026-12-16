@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "The main window. Coffer's own commands are allowed by default; no plugin permissions are granted.",
-  "windows": ["main"],
+  "description": "The main window, and the status window of a game started from Steam. Coffer's own commands are allowed by default; no plugin permissions are granted.",
+  "windows": ["main", "steam-launch"],
   "permissions": ["core:default"]
 }
