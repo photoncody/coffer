@@ -54,6 +54,17 @@ cargo test
 cd web && npm run check
 ```
 
+## Releasing
+
+The version on `main` is a placeholder; a release takes its version from its tag.
+
+1. Make sure CI on `main` is green.
+2. Tag and push: `git tag v0.2.0` then `git push origin v0.2.0`. Only plain `vX.Y.Z` tags are accepted (the Windows installer can't carry suffixes like `-beta`).
+3. The **Release** workflow stamps 0.2.0 into the workspace (`scripts/set_version.py`), publishes the Docker image as `:0.2.0` and `:0.2`, and builds the Windows client.
+4. It opens a **draft** release with the installer, the `.msi` and the standalone `.exe` attached, and generated release notes. Check it and publish it.
+
+To test the release build without publishing anything, run the **Release** workflow by hand (Actions → Release → Run workflow) on any branch and enter a version. The Windows files are then kept as a workflow artifact.
+
 ## Database changes
 
 Migrations live in `crates/coffer-server/migrations` and run at startup. Never edit a migration that has been released; add a new one.
