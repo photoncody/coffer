@@ -32,6 +32,12 @@ Coffer is built in stages. Each stage is usable on its own.
 - The client installs, updates and removes them, recording every file it writes and putting back game files a mod replaced.
 - See [Mods](09-mods.md).
 
+## 5. Steam (done)
+
+- Add installed games to Steam as shortcuts that start them through Coffer, so saves still sync and Steam Input, the overlay and Big Picture work.
+- Covers from IGDB in the Steam library; shortcuts are removed on uninstall and repaired when Coffer moves.
+- See [Windows client](07-client.md#playing-through-steam).
+
 ## Later
 
 - Linux client. Everything Windows-specific (registry, installers, shortcuts) sits behind one layer in the client, so Linux is a second implementation of that layer.

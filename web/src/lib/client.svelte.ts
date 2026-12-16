@@ -77,12 +77,30 @@ export interface ClientSettings {
   free_bytes: number | null;
 }
 
+export interface SteamInfo {
+  /** Steam is installed on this PC. */
+  found: boolean;
+  running: boolean;
+  /** The Steam account games are added to; null if nobody signed in yet. */
+  account: string | null;
+  /** Games from this server that have a Steam shortcut. */
+  games: number[];
+}
+
+/** What the status window of a game started from Steam shows. */
+export interface LaunchStatus {
+  title: string;
+  message: string;
+  error: boolean;
+}
+
 export const local = $state({
   jobs: {} as Record<number, JobStatus>,
   installed: {} as Record<number, InstalledGame>,
   sync: {} as Record<number, SyncEvent>,
   /** Keyed by `${game_id}:${mod_id}`. */
   mods: {} as Record<string, ModProgress>,
+  steam: null as SteamInfo | null,
 });
 
 let listening = false;
@@ -99,6 +117,19 @@ export function resetClient() {
 export async function refreshInstalled() {
   const list = await invoke<InstalledGame[]>('installed_games');
   local.installed = Object.fromEntries(list.map((g) => [g.game_id, g]));
+}
+
+export async function refreshSteam() {
+  local.steam = await invoke<SteamInfo>('steam_status').catch(() => null);
+}
+
+/** Adds games to Steam. Steam is closed and started again if it is open (Coffer asks first). */
+export async function addToSteam(gameIds: number[]) {
+  local.steam = await invoke<SteamInfo>('add_to_steam', { gameIds });
+}
+
+export async function removeFromSteam(gameId: number) {
+  local.steam = await invoke<SteamInfo>('remove_from_steam', { gameId });
 }
 
 /** Loads the current state and follows changes. Safe to call repeatedly. */
@@ -121,8 +152,19 @@ export async function initClient() {
     await listen<SyncEvent>('save-sync', (e) => {
       local.sync[e.payload.game_id] = e.payload;
     });
+    // Games started from Steam run in another Coffer process, which can't
+    // send events here: look again when the window comes back to the front,
+    // and every few seconds while a game is running.
+    window.addEventListener('focus', () => {
+      refreshInstalled().catch(() => {});
+      refreshSteam();
+    });
+    setInterval(() => {
+      if (Object.values(local.installed).some((g) => g.running)) refreshInstalled().catch(() => {});
+    }, 5000);
   }
   await refreshInstalled();
+  await refreshSteam();
   const jobs = await invoke<JobStatus[]>('install_jobs');
   local.jobs = Object.fromEntries(jobs.map((j) => [j.game_id, j]));
 }

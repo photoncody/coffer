@@ -1,12 +1,18 @@
 use std::ffi::OsStr;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+};
+use windows_sys::Win32::System::Threading::{
+    GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, WaitForSingleObject,
+};
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Profile, FOLDERID_ProgramData,
     FOLDERID_Public, FOLDERID_RoamingAppData, FOLDERID_Windows, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
@@ -120,4 +126,97 @@ pub fn save_environment(install_dir: &Path) -> coffer_core::saves::SaveEnvironme
         xdg_data: None,
         xdg_config: None,
     }
+}
+
+fn registry_string(root: HKEY, key: &str, value: &str) -> Option<String> {
+    let (key, value) = (wide(OsStr::new(key)), wide(OsStr::new(value)));
+    let mut buf = vec![0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len])).filter(|s| !s.is_empty())
+}
+
+fn registry_dword(root: HKEY, key: &str, value: &str) -> Option<u32> {
+    let (key, value) = (wide(OsStr::new(key)), wide(OsStr::new(value)));
+    let mut data = 0u32;
+    let mut size = 4u32;
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    (status == 0).then_some(data)
+}
+
+/// Steam's folder and program, from the registry.
+pub fn steam_install() -> Option<(PathBuf, PathBuf)> {
+    let root = registry_string(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")
+        .or_else(|| registry_string(HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"))
+        .or_else(|| registry_string(HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"))
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())?;
+    let exe = registry_string(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamExe")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| root.join("steam.exe"));
+    Some((root, exe))
+}
+
+/// The program of a running process.
+fn process_image(pid: u32) -> Option<PathBuf> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut code = 0u32;
+        let alive = GetExitCodeProcess(handle, &mut code) != 0 && code == 259; // STILL_ACTIVE
+        let mut buf = vec![0u16; 1024];
+        let mut size = buf.len() as u32;
+        let named = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size) != 0;
+        CloseHandle(handle);
+        (alive && named).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
+    }
+}
+
+/// The process id of the running Steam. Steam records it in the registry
+/// while it runs; the process is checked too, in case Steam crashed.
+pub fn steam_pid() -> Option<u32> {
+    let pid = registry_dword(HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess", "pid")?;
+    (pid != 0 && is_steam(pid)).then_some(pid)
+}
+
+fn is_steam(pid: u32) -> bool {
+    process_image(pid)
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case("steam.exe")))
+        .unwrap_or(false)
+}
+
+pub fn steam_running() -> bool {
+    steam_pid().is_some()
+}
+
+/// Whether the Steam process with this id is still running.
+pub fn process_alive(pid: u32) -> bool {
+    is_steam(pid)
 }

@@ -349,7 +349,7 @@ pub fn image_protocol<R: Runtime>(
     });
 }
 
-async fn fetch_cover(state: &ClientState, path: &str) -> Result<(String, Vec<u8>), StatusCode> {
+pub(crate) async fn fetch_cover(state: &ClientState, path: &str) -> Result<(String, Vec<u8>), StatusCode> {
     let id: i64 = path
         .trim_start_matches('/')
         .strip_prefix("cover/")

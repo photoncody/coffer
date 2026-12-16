@@ -2,20 +2,48 @@
   import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
   import { errorMessage } from '../lib/api';
-  import type { ClientSettings } from '../lib/client.svelte';
+  import { addToSteam, local, refreshSteam, type ClientSettings } from '../lib/client.svelte';
   import { formatBytes } from '../lib/format';
   import { session } from '../lib/session.svelte';
 
   let settings = $state<ClientSettings | null>(null);
   let error = $state('');
+  let busy = $state(false);
+
+  const notInSteam = $derived(
+    Object.values(local.installed)
+      .filter((g) => g.launch && !local.steam?.games.includes(g.game_id))
+      .map((g) => g.game_id),
+  );
+  const installedCount = $derived(Object.keys(local.installed).length);
+  // Steam may still list games uninstalled while it was open; count only installed ones.
+  const inSteamCount = $derived(
+    Object.values(local.installed).filter((g) => local.steam?.games.includes(g.game_id)).length,
+  );
+  const withoutProgram = $derived(
+    Object.values(local.installed).filter((g) => !g.launch && !local.steam?.games.includes(g.game_id)).length,
+  );
 
   onMount(async () => {
+    refreshSteam();
     try {
       settings = await invoke<ClientSettings>('client_settings');
     } catch (e) {
       error = errorMessage(e);
     }
   });
+
+  async function addAll() {
+    busy = true;
+    error = '';
+    try {
+      await addToSteam(notInSteam);
+    } catch (e) {
+      error = errorMessage(e);
+    } finally {
+      busy = false;
+    }
+  }
 
   async function choose() {
     error = '';
@@ -38,6 +66,40 @@
       </p>
       <p class="muted small">New games are installed here, each in its own folder. Games already installed stay where they are.</p>
       <div><button class="btn" type="button" onclick={choose}>Change…</button></div>
+    {/if}
+  </div>
+  <div class="card stack">
+    <h3>Steam</h3>
+    {#if !local.steam}
+      <p class="muted">Looking for Steam…</p>
+    {:else if !local.steam.found}
+      <p class="muted">Steam isn't installed on this PC.</p>
+    {:else if !local.steam.account}
+      <p class="muted">Sign in to Steam on this PC once to add games to it.</p>
+    {:else}
+      <p>
+        {inSteamCount} of {installedCount} installed {installedCount === 1 ? 'game is' : 'games are'} in
+        Steam for <strong>{local.steam.account}</strong>.
+      </p>
+      <p class="muted small">
+        Games added to Steam start through Coffer, so their saves still sync, and get Steam Input and the overlay. If
+        Steam is open, Coffer closes it while adding them and starts it again.
+      </p>
+      <div>
+        <button class="btn" type="button" onclick={addAll} disabled={busy || notInSteam.length === 0}>
+          {notInSteam.length
+            ? `Add ${notInSteam.length} installed ${notInSteam.length === 1 ? 'game' : 'games'} to Steam`
+            : installedCount > 0 && inSteamCount === installedCount
+              ? 'All installed games are in Steam'
+              : 'No games to add'}
+        </button>
+      </div>
+      {#if withoutProgram}
+        <p class="muted small">
+          {withoutProgram} installed {withoutProgram === 1 ? "game isn't" : "games aren't"} added until you choose the
+          program to start on {withoutProgram === 1 ? 'its' : 'their'} page.
+        </p>
+      {/if}
     {/if}
   </div>
   <div class="card stack">

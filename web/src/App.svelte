@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
   import { api, ask, isTauri } from './lib/api';
   import { href, interceptLinks, navigate, router } from './lib/router.svelte';
   import { displayName, loadSession, session } from './lib/session.svelte';
@@ -17,6 +18,10 @@
   import Login from './pages/Login.svelte';
   import NotFound from './pages/NotFound.svelte';
   import Pair from './pages/Pair.svelte';
+  import SteamLaunch from './pages/SteamLaunch.svelte';
+
+  // The status window of a game started from Steam shows only that.
+  const steamLaunch = isTauri && getCurrentWindow().label === 'steam-launch';
 
   type Route =
     | { name: 'library' }
@@ -49,10 +54,13 @@
   const route = $derived(match(router.path));
   const returnTo = $derived(router.path === '/login' ? '/' : router.path + (router.query.size ? `?${router.query}` : ''));
 
-  onMount(loadSession);
+  onMount(() => {
+    if (!steamLaunch) loadSession();
+  });
 
   // In the desktop client, follow installs once connected and clear on disconnect.
   $effect(() => {
+    if (steamLaunch) return;
     if (isTauri && session.me) initClient();
     else if (isTauri) resetClient();
   });
@@ -88,7 +96,9 @@
 
 <svelte:document onclick={interceptLinks} />
 
-{#if !session.loaded}
+{#if steamLaunch}
+  <SteamLaunch />
+{:else if !session.loaded}
   <div class="splash muted">Loading…</div>
 {:else if isTauri && !session.client?.connected}
   <ClientConnect />

@@ -1,7 +1,7 @@
 //! Commands for installing, starting and removing games, and the install
 //! queue behind them. Installs run one at a time, in order.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,12 +10,12 @@ use std::time::Instant;
 use coffer_core::api::GameDetail;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::mpsc;
 
 use crate::commands::ClientState;
 use crate::install::detect::{self, LaunchTarget};
 use crate::install::{self, InstallJob, Phase};
-use crate::installed::{InstalledGame, InstalledGames};
+use crate::installed::{InstalledGame, InstalledStore};
 use crate::platform;
 
 type CommandResult<T> = Result<T, String>;
@@ -38,26 +38,24 @@ struct Job {
 }
 
 pub struct GamesState {
-    pub(crate) installed_path: PathBuf,
     default_install_dir: PathBuf,
     /// For save backups and scratch files.
     pub(crate) data_dir: PathBuf,
-    pub(crate) installed: Mutex<InstalledGames>,
+    pub(crate) installed: InstalledStore,
     jobs: Arc<std::sync::Mutex<HashMap<i64, Job>>>,
     queue: std::sync::Mutex<Option<mpsc::UnboundedSender<InstallJob>>>,
-    pub(crate) running: Arc<Mutex<HashSet<i64>>>,
+    pub(crate) busy: BusyGames,
 }
 
 impl GamesState {
     pub fn new(installed_path: PathBuf, default_install_dir: PathBuf, data_dir: PathBuf) -> Self {
         Self {
+            busy: BusyGames::new(data_dir.join("running")),
             data_dir,
-            installed: Mutex::new(InstalledGames::load(&installed_path)),
-            installed_path,
+            installed: InstalledStore::open(installed_path),
             default_install_dir,
             jobs: Arc::default(),
             queue: std::sync::Mutex::new(None),
-            running: Arc::default(),
         }
     }
 
@@ -65,6 +63,80 @@ impl GamesState {
     pub fn clear_inactive_jobs(&self) {
         let mut jobs = self.jobs.lock().unwrap();
         jobs.retain(|_, j| !matches!(j.status.phase, Phase::Done | Phase::Failed | Phase::Cancelled));
+    }
+}
+
+/// Games that are running, or whose saves or mods are being changed, in
+/// any Coffer process on this PC. Each busy game holds a lock on a file in
+/// `running/`; the operating system releases it when the process ends,
+/// even if it crashes, so a game is never left marked busy.
+pub struct BusyGames {
+    dir: PathBuf,
+    /// Games this process holds, with their locked file (`None` when the
+    /// file couldn't be locked: then only this process knows).
+    held: std::sync::Mutex<HashMap<String, Option<std::fs::File>>>,
+}
+
+impl BusyGames {
+    fn new(dir: PathBuf) -> Self {
+        Self { dir, held: std::sync::Mutex::default() }
+    }
+
+    fn lock_path(&self, key: &str) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::digest(key.as_bytes());
+        let name: String = hash[..10].iter().map(|b| format!("{b:02x}")).collect();
+        self.dir.join(format!("{name}.lock"))
+    }
+
+    /// Marks the game busy. `false` when it already is, here or in another
+    /// Coffer process.
+    pub fn claim(&self, server: &str, game_id: i64) -> bool {
+        let key = crate::installed::key(server, game_id);
+        let mut held = self.held.lock().unwrap();
+        if held.contains_key(&key) {
+            return false;
+        }
+        let _ = std::fs::create_dir_all(&self.dir);
+        let Ok(file) = std::fs::File::options().create(true).truncate(false).write(true).open(self.lock_path(&key))
+        else {
+            // Without a lock file, still keep this process consistent.
+            held.insert(key, None);
+            return true;
+        };
+        // `is_busy` in another process holds the lock for a moment to look;
+        // a game that is really busy holds it far longer than these retries.
+        for attempt in 0.. {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if attempt < 5 => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(std::fs::TryLockError::WouldBlock) => return false,
+                Err(std::fs::TryLockError::Error(_)) => {
+                    held.insert(key, None);
+                    return true;
+                }
+            }
+        }
+        held.insert(key, Some(file));
+        true
+    }
+
+    pub fn release(&self, server: &str, game_id: i64) {
+        // Closing the file releases the lock.
+        self.held.lock().unwrap().remove(&crate::installed::key(server, game_id));
+    }
+
+    pub fn is_busy(&self, server: &str, game_id: i64) -> bool {
+        let key = crate::installed::key(server, game_id);
+        // Held while looking, so a claim in this process waits for it.
+        let held = self.held.lock().unwrap();
+        if held.contains_key(&key) {
+            return true;
+        }
+        let Ok(file) = std::fs::File::options().write(true).open(self.lock_path(&key)) else { return false };
+        matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
     }
 }
 
@@ -85,13 +157,10 @@ pub fn start_worker<R: Runtime>(app: &AppHandle<R>) {
             }
             match job.run().await {
                 Ok(record) => {
-                    let mut installed = state.games.installed.lock().await;
-                    installed.insert(record);
-                    if let Err(e) = installed.save(&state.games.installed_path) {
+                    if let Err(e) = state.games.installed.update(|installed| installed.insert(record)).await {
                         report(Phase::Failed, 0, 0, Some(format!("{e:#}")));
                         continue;
                     }
-                    drop(installed);
                     report(Phase::Done, 0, 0, None);
                     let _ = app.emit("installed-changed", id);
                 }
@@ -113,7 +182,7 @@ pub async fn install_game<R: Runtime>(
     game_id: i64,
 ) -> CommandResult<()> {
     let (server, token) = state.connection().await.ok_or("This computer is not connected to a server.")?;
-    if state.games.installed.lock().await.get(&server, game_id).is_some() {
+    if state.games.installed.get(&server, game_id).await.is_some() {
         return Err("This game is already installed.".into());
     }
     {
@@ -264,22 +333,21 @@ pub async fn installed_games(state: State<'_, ClientState>) -> CommandResult<Vec
     let Some(server) = state.inner.lock().await.config.server_url.clone() else {
         return Ok(Vec::new());
     };
-    let running = state.games.running.lock().await.clone();
-    let installed = state.games.installed.lock().await;
-    Ok(installed
-        .for_server(&server)
+    let games: Vec<InstalledGame> = state.games.installed.read(|all| all.for_server(&server).cloned().collect()).await;
+    Ok(games
+        .into_iter()
         .map(|g| InstalledView {
+            running: state.games.busy.is_busy(&server, g.game_id),
             game_id: g.game_id,
-            title: g.title.clone(),
-            version: g.version.clone(),
-            install_dir: g.install_dir.clone(),
-            launch: g.launch.clone(),
+            title: g.title,
+            version: g.version,
+            install_dir: g.install_dir,
+            launch: g.launch,
             size_bytes: g.size_bytes,
             installed_at: g.installed_at,
             last_played_at: g.last_played_at,
             play_seconds: g.play_seconds,
-            running: running.contains(&g.game_id),
-            save_sync: g.save_sync.clone(),
+            save_sync: g.save_sync,
             mods: g
                 .mods
                 .iter()
@@ -298,8 +366,7 @@ pub async fn installed_games(state: State<'_, ClientState>) -> CommandResult<Vec
 
 async fn installed_game(state: &ClientState, game_id: i64) -> CommandResult<(String, InstalledGame)> {
     let server = state.inner.lock().await.config.server_url.clone().ok_or("Not connected to a server.")?;
-    let game =
-        state.games.installed.lock().await.get(&server, game_id).cloned().ok_or("This game is not installed.")?;
+    let game = state.games.installed.get(&server, game_id).await.ok_or("This game is not installed.")?;
     Ok((server, game))
 }
 
@@ -313,13 +380,9 @@ fn inside(install_dir: &Path, rel: &str) -> CommandResult<PathBuf> {
     }
 }
 
-#[tauri::command]
-pub async fn launch_game<R: Runtime>(
-    app: AppHandle<R>,
-    state: State<'_, ClientState>,
-    game_id: i64,
-) -> CommandResult<()> {
-    let (server, game) = installed_game(&state, game_id).await?;
+/// The program that starts a game, its arguments and working folder, if
+/// it is set and still there.
+pub(crate) fn game_program(game: &InstalledGame) -> CommandResult<(PathBuf, String, PathBuf)> {
     let launch = game.launch.clone().ok_or("Choose which program starts this game first.")?;
     let exe = inside(&game.install_dir, &launch.exe)?;
     if !exe.is_file() {
@@ -330,54 +393,85 @@ pub async fn launch_game<R: Runtime>(
     } else {
         inside(&game.install_dir, &launch.working_dir)?
     };
-    {
-        let mut running = state.games.running.lock().await;
-        if !running.insert(game_id) {
-            return Err("The game is already running.".into());
-        }
+    Ok((exe, launch.args, working_dir))
+}
+
+/// A game [`start_game`] started, for [`finish_game`].
+pub(crate) struct Started {
+    process: platform::Process,
+    at: Instant,
+}
+
+fn exited<R: Runtime>(app: &AppHandle<R>, game_id: i64, seconds: u64) {
+    let _ = app.emit("game-exited", serde_json::json!({ "game_id": game_id, "seconds": seconds }));
+}
+
+/// Marks the game running, brings its saves up to date (which may ask the
+/// user) and starts it. `Ok(None)` when the user chose not to play.
+pub(crate) async fn start_game<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &ClientState,
+    server: &str,
+    game: &InstalledGame,
+) -> CommandResult<Option<Started>> {
+    let game_id = game.game_id;
+    let (exe, args, working_dir) = game_program(game)?;
+    if !state.games.busy.claim(server, game_id) {
+        return Err("The game is already running, or its saves are being synced.".into());
     }
     let _ = app.emit("game-started", game_id);
     // Bring this PC's saves up to date first (may ask the user).
-    if let Err(e) = crate::savesync::before_launch(&app, &state, &game).await {
-        state.games.running.lock().await.remove(&game_id);
-        let _ = app.emit("game-exited", serde_json::json!({ "game_id": game_id, "seconds": 0 }));
-        return if e == "cancelled" { Ok(()) } else { Err(e) };
+    if let Err(e) = crate::savesync::before_launch(app, state, game).await {
+        state.games.busy.release(server, game_id);
+        exited(app, game_id, 0);
+        return if e == "cancelled" { Ok(None) } else { Err(e) };
     }
-    let started = Instant::now();
-    let process =
-        match tokio::task::spawn_blocking(move || platform::start(&exe, &launch.args, Some(&working_dir))).await {
-            Ok(Ok(p)) => p,
-            Ok(Err(e)) => {
-                state.games.running.lock().await.remove(&game_id);
-                let _ = app.emit("game-exited", serde_json::json!({ "game_id": game_id, "seconds": 0 }));
-                return Err(format!("The game could not start: {e}"));
-            }
-            Err(e) => {
-                state.games.running.lock().await.remove(&game_id);
-                let _ = app.emit("game-exited", serde_json::json!({ "game_id": game_id, "seconds": 0 }));
-                return Err(e.to_string());
-            }
-        };
+    let at = Instant::now();
+    let result = match tokio::task::spawn_blocking(move || platform::start(&exe, &args, Some(&working_dir))).await {
+        Ok(Ok(process)) => return Ok(Some(Started { process, at })),
+        Ok(Err(e)) => format!("The game could not start: {e}"),
+        Err(e) => e.to_string(),
+    };
+    state.games.busy.release(server, game_id);
+    exited(app, game_id, 0);
+    Err(result)
+}
 
-    // Wait for the game to close, record the play time and upload the saves.
-    let app2 = app.clone();
+/// Waits for the game to close, records the play time and uploads the
+/// saves.
+pub(crate) async fn finish_game<R: Runtime>(app: &AppHandle<R>, server: &str, game_id: i64, started: Started) {
+    let Started { process, at } = started;
+    let _ = tokio::task::spawn_blocking(move || process.wait()).await;
+    let seconds = at.elapsed().as_secs();
+    let state = app.state::<ClientState>();
+    let _ = state
+        .games
+        .installed
+        .update(|installed| {
+            if let Some(record) = installed.get_mut(server, game_id) {
+                record.last_played_at = Some(install::now());
+                record.play_seconds += seconds;
+            }
+        })
+        .await;
+    // The game stays marked as running until its saves are uploaded, so it
+    // can't be started, uninstalled or synced again meanwhile.
+    crate::savesync::after_exit(app, server, game_id).await;
+    state.games.busy.release(server, game_id);
+    exited(app, game_id, seconds);
+    let _ = app.emit("installed-changed", game_id);
+}
+
+#[tauri::command]
+pub async fn launch_game<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, ClientState>,
+    game_id: i64,
+) -> CommandResult<()> {
+    let (server, game) = installed_game(&state, game_id).await?;
+    let Some(started) = start_game(&app, &state, &server, &game).await? else { return Ok(()) };
     tauri::async_runtime::spawn(async move {
-        let _ = tokio::task::spawn_blocking(move || process.wait()).await;
-        let seconds = started.elapsed().as_secs();
-        let state = app2.state::<ClientState>();
-        let mut installed = state.games.installed.lock().await;
-        if let Some(record) = installed.get_mut(&server, game_id) {
-            record.last_played_at = Some(install::now());
-            record.play_seconds += seconds;
-        }
-        let _ = installed.save(&state.games.installed_path);
-        drop(installed);
-        // The game stays marked as running until its saves are uploaded, so
-        // it can't be started, uninstalled or synced again meanwhile.
-        crate::savesync::after_exit(&app2, &server, game_id).await;
-        state.games.running.lock().await.remove(&game_id);
-        let _ = app2.emit("game-exited", serde_json::json!({ "game_id": game_id, "seconds": seconds }));
-        let _ = app2.emit("installed-changed", game_id);
+        finish_game(&app, &server, game_id, started).await;
     });
     Ok(())
 }
@@ -389,15 +483,27 @@ pub async fn uninstall_game<R: Runtime>(
     game_id: i64,
 ) -> CommandResult<()> {
     let (server, game) = installed_game(&state, game_id).await?;
-    if state.games.running.lock().await.contains(&game_id) {
+    if !state.games.busy.claim(&server, game_id) {
         return Err("Close the game before uninstalling it.".into());
     }
-    install::uninstall(&game).await.map_err(|e| format!("{e:#}"))?;
-    let mut installed = state.games.installed.lock().await;
-    installed.remove(&server, game_id);
-    installed.save(&state.games.installed_path).map_err(|e| format!("{e:#}"))?;
-    drop(installed);
+    let result = match install::uninstall(&game).await {
+        Ok(()) => {
+            state
+                .games
+                .installed
+                .update(|installed| {
+                    installed.remove(&server, game_id);
+                })
+                .await
+        }
+        Err(e) => Err(e),
+    };
+    state.games.busy.release(&server, game_id);
+    result.map_err(|e| format!("{e:#}"))?;
     state.games.jobs.lock().unwrap().remove(&game_id);
+    // Its Steam shortcut goes now if Steam is closed, otherwise the next
+    // time Coffer starts while it is.
+    crate::steamcmd::tidy_if_closed(&state).await;
     let _ = app.emit("installed-changed", game_id);
     Ok(())
 }
@@ -422,12 +528,23 @@ pub async fn set_game_launch(
     if !inside(&game.install_dir, &exe)?.is_file() {
         return Err("That program does not exist in the game's folder.".into());
     }
-    let mut installed = state.games.installed.lock().await;
-    let record = installed.get_mut(&server, game_id).ok_or("This game is not installed.")?;
-    let working_dir =
-        record.launch.as_ref().filter(|prev| prev.exe == exe).map(|prev| prev.working_dir.clone()).unwrap_or_default();
-    record.launch = Some(LaunchTarget { exe, args: args.trim().to_string(), working_dir });
-    installed.save(&state.games.installed_path).map_err(|e| format!("{e:#}"))
+    state
+        .games
+        .installed
+        .update(|installed| {
+            let record = installed.get_mut(&server, game_id).ok_or("This game is not installed.")?;
+            let working_dir = record
+                .launch
+                .as_ref()
+                .filter(|prev| prev.exe == exe)
+                .map(|prev| prev.working_dir.clone())
+                .unwrap_or_default();
+            record.launch = Some(LaunchTarget { exe, args: args.trim().to_string(), working_dir });
+            Ok::<(), &str>(())
+        })
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .map_err(String::from)
 }
 
 #[tauri::command]
@@ -478,4 +595,28 @@ pub async fn choose_install_dir<R: Runtime>(
         inner.config.save(&state.config_path).map_err(|e| format!("{e:#}"))?;
     }
     Ok(settings(&state).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_across_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        // Two Coffer processes share the same folder of lock files.
+        let a = BusyGames::new(dir.path().join("running"));
+        let b = BusyGames::new(dir.path().join("running"));
+        assert!(!a.is_busy("s", 1));
+        assert!(a.claim("s", 1));
+        assert!(!a.claim("s", 1));
+        assert!(b.is_busy("s", 1));
+        assert!(!b.claim("s", 1));
+        assert!(b.claim("s", 2));
+        assert!(!b.is_busy("other", 1));
+        a.release("s", 1);
+        assert!(!b.is_busy("s", 1));
+        assert!(b.claim("s", 1));
+        assert!(a.is_busy("s", 1));
+    }
 }
