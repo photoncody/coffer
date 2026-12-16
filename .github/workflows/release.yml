@@ -1,7 +1,8 @@
 name: Release
 
-# Push a tag like v0.2.0 to publish the Docker image as :0.2.0 and :latest
-# and attach the Windows installers to a GitHub release.
+# Push a tag like v0.2.0 to publish the Docker image as :0.2.0 and :0.2
+# and attach the Windows installers to a GitHub release. (:latest is the
+# newest build of main; CI publishes it on every push there.)
 on:
   push:
     tags: ['v*.*.*']
@@ -28,7 +29,6 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
       - uses: docker/build-push-action@v6
         with:
           context: .

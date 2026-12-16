@@ -44,8 +44,9 @@ fn check_writable(dir: &Path) -> Result<()> {
                 })
                 .unwrap_or_else(|| "the user Coffer runs as".into());
             anyhow::bail!(
-                "cannot write to the data folder {} ({e}). It must be writable by {user}; \
-                 for a bind mount run: sudo chown -R {user} <folder on the host>",
+                "cannot write to the data folder {} ({e}). It must be writable by {user}. With the \
+                 Docker image, set PUID and PGID to the owner of the folder (or remove `user:` from \
+                 the compose file so the image can fix the ownership itself).",
                 dir.display()
             )
         }

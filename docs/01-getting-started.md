@@ -13,10 +13,10 @@ Coffer serves your DRM-free game library (from GOG and similar stores) to a web 
 
 ## Run it
 
-Create a folder for Coffer, and inside it a `data` folder owned by user 1000 (the user the container runs as):
+Create a folder for Coffer:
 
 ```sh
-mkdir -p coffer/data && sudo chown 1000:1000 coffer/data && cd coffer
+mkdir coffer && cd coffer
 ```
 
 Save this as `docker-compose.yml` and adjust the marked lines:
@@ -27,10 +27,12 @@ services:
     image: ghcr.io/photoncody/coffer:latest
     container_name: coffer
     restart: unless-stopped
-    user: "1000:1000"
     ports:
       - "8080:8080"
     environment:
+      # The user and group Coffer runs as (Unraid: 99 and 100).
+      PUID: 1000
+      PGID: 1000
       # The address people use to reach Coffer.
       COFFER_BASE_URL: https://coffer.example.com
       # Fallback admin login (at least 12 characters).
@@ -61,12 +63,30 @@ Open `COFFER_BASE_URL` in a browser and sign in. The library is scanned at start
 The same with `docker run`:
 
 ```sh
-docker run -d --name coffer --restart unless-stopped --user 1000:1000 -p 8080:8080 \
+docker run -d --name coffer --restart unless-stopped -p 8080:8080 \
+  -e PUID=1000 -e PGID=1000 \
   -e COFFER_BASE_URL=http://192.168.1.10:8080 \
   -e COFFER_ADMIN_PASSWORD=change-me-to-a-long-password \
   -v /path/to/your/games:/games:ro -v "$PWD/data:/data" \
   ghcr.io/photoncody/coffer:latest
 ```
+
+## User, group and permissions
+
+Like linuxserver.io images, the container starts as root, gives the data folder to the user and group set by `PUID` and `PGID`, and then runs Coffer as that user. Pick the owner of your game files so Coffer can read them:
+
+- Unraid: `PUID=99`, `PGID=100` (nobody/users).
+- Most Linux systems: your own user, usually `1000`/`1000` (see `id` on the host).
+
+`UMASK` (default `022`) sets the permissions of files Coffer creates. If you prefer Docker's own `user:` setting, that works too; then the data folder must already belong to that user.
+
+## Image tags
+
+| Tag | What it is |
+|---|---|
+| `latest` | The newest build of the main branch. |
+| `0.2.0`, `0.2` | A released version, when you want to pin one. |
+| `sha-<commit>` | One exact build. |
 
 ## Next steps
 
