@@ -6,7 +6,15 @@ The Coffer client is a desktop app for Windows. It shows the same library as the
 
 ## Install the client
 
-Download the installer (`Coffer_x.y.z_x64-setup.exe`, or the `.msi`) from the project's releases page and run it. The client needs the Microsoft Edge WebView2 runtime, which Windows 10 and 11 already include; the installer fetches it if it is missing.
+Each [release](https://github.com/photoncody/coffer/releases) has three downloads:
+
+| File | What it is |
+|---|---|
+| `Coffer_x.y.z_x64-setup.exe` | The installer (recommended). Adds Coffer to the Start menu and fetches the WebView2 runtime if it is missing. |
+| `Coffer_x.y.z_x64_en-US.msi` | The same as a Windows Installer package, for deploying with group policy or similar tools. |
+| `Coffer_x.y.z_x64-standalone.exe` | The client without an installer: put it anywhere and run it. It needs the Microsoft Edge WebView2 runtime, which Windows 10 and 11 already include. |
+
+All three are the same client; its settings live in your user profile either way.
 
 ## Connect to your server
 

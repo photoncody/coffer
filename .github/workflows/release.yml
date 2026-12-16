@@ -1,23 +1,45 @@
 name: Release
 
-# Push a tag like v0.2.0 to publish the Docker image as :0.2.0 and :0.2
-# and attach the Windows installers to a GitHub release. (:latest is the
-# newest build of main; CI publishes it on every push there.)
+# Push a tag like v0.2.0 to release Coffer 0.2.0:
+# - the Docker image is published as :0.2.0 and :0.2 (:latest is the newest
+#   build of main; CI publishes it on every push there);
+# - a draft GitHub release is created with the Windows installers and the
+#   standalone client .exe attached. Check it, then publish it.
+#
+# The version comes from the tag; scripts/set_version.py stamps it into the
+# workspace before anything is built.
+#
+# "Run workflow" (workflow_dispatch) does a dry run: everything is built for
+# the given version, but nothing is published; the Windows files are kept as
+# a workflow artifact instead.
 on:
   push:
     tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build, e.g. 0.2.0 (dry run; nothing is published)
+        required: true
 
 permissions:
   contents: write
   packages: write
+
+env:
+  # The tag on a real release, the input on a dry run.
+  RELEASE_VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+  PUBLISH: ${{ github.event_name == 'push' }}
 
 jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - id: version
+        run: python3 scripts/set_version.py "$RELEASE_VERSION"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
+        if: env.PUBLISH == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -29,12 +51,12 @@ jobs:
           flavor: |
             latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ steps.version.outputs.version }}
+            type=raw,value=${{ steps.version.outputs.minor }}
       - uses: docker/build-push-action@v6
         with:
           context: .
-          push: true
+          push: ${{ env.PUBLISH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -44,6 +66,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - id: version
+        run: python scripts/set_version.py "$env:RELEASE_VERSION"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -55,10 +79,29 @@ jobs:
       - name: Build installers
         working-directory: crates/coffer-client
         run: npx --yes @tauri-apps/cli@2 build --ci
+      - name: Collect the files to release
+        id: files
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item target/release/bundle/nsis/*.exe release/
+          Copy-Item target/release/bundle/msi/*.msi release/
+          # The client without an installer: runs from anywhere, no admin rights needed.
+          Copy-Item target/release/coffer-client.exe "release/Coffer_${version}_x64-standalone.exe"
+          Get-ChildItem release | Format-Table Name, Length
+          $expected = @("Coffer_${version}_x64-setup.exe", "Coffer_${version}_x64_en-US.msi", "Coffer_${version}_x64-standalone.exe")
+          foreach ($name in $expected) {
+            if (-not (Test-Path "release/$name")) { throw "missing release/$name (does the version in the file names match the tag?)" }
+          }
       - uses: softprops/action-gh-release@v2
+        if: env.PUBLISH == 'true'
         with:
           draft: true
           generate_release_notes: true
-          files: |
-            target/release/bundle/nsis/*.exe
-            target/release/bundle/msi/*.msi
+          files: release/*
+      - uses: actions/upload-artifact@v4
+        if: env.PUBLISH != 'true'
+        with:
+          name: coffer-${{ steps.version.outputs.version }}-windows
+          path: release/*
+          retention-days: 7
