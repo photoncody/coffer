@@ -7,6 +7,7 @@ pub mod error;
 pub mod library;
 pub mod metadata;
 pub mod routes;
+pub mod saves;
 pub mod state;
 pub mod util;
 
@@ -49,6 +50,23 @@ pub async fn run(config: Config) -> Result<()> {
     let bind = config.bind;
     let scan_interval = config.scan_interval;
     let state = AppState::new(config, db)?;
+
+    // Save locations: use the cached manifest at once, then check for a
+    // newer one now and every day.
+    {
+        let manifest = state.manifest.clone();
+        tokio::spawn(async move {
+            if let Err(e) = manifest.load_cached().await {
+                tracing::warn!(error = %format!("{e:#}"), "the cached Ludusavi manifest could not be read");
+            }
+            loop {
+                if let Err(e) = manifest.refresh().await {
+                    tracing::warn!(error = %format!("{e:#}"), "Ludusavi manifest refresh failed; save locations may be out of date");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(24 * 3600)).await;
+            }
+        });
+    }
 
     // Scan at startup and then on the configured interval.
     {

@@ -9,6 +9,8 @@ use crate::auth::ratelimit::LoginLimiter;
 use crate::config::Config;
 use crate::library::Library;
 use crate::metadata::Igdb;
+use crate::saves::manifest::Manifest;
+use crate::saves::store::SaveStore;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -19,6 +21,8 @@ pub struct AppState {
     pub igdb: Option<Arc<Igdb>>,
     pub pairing: Arc<Pairing>,
     pub login_limiter: Arc<LoginLimiter>,
+    pub manifest: Arc<Manifest>,
+    pub saves: Arc<SaveStore>,
 }
 
 impl AppState {
@@ -31,7 +35,11 @@ impl AppState {
             Some(c) => Some(Arc::new(Igdb::new(c.clone(), &config.data_path)?)),
             None => None,
         };
+        let manifest = Arc::new(Manifest::new(config.manifest_url.clone(), &config.data_path)?);
+        let saves = Arc::new(SaveStore::new(&config.data_path)?);
         Ok(Self {
+            manifest,
+            saves,
             library: Arc::new(Library::new(config.library_path.clone(), db.clone())),
             config: Arc::new(config),
             db,

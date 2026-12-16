@@ -118,3 +118,40 @@ export interface DocEntry {
 export interface DocPage extends DocEntry {
   html: string;
 }
+
+export interface FileRule {
+  tags: string[];
+  when: { os?: string | null; store?: string | null }[];
+}
+
+export interface SaveConfig {
+  enabled: boolean;
+  manifest_name: string | null;
+  customized: boolean;
+  manifest_override: string | null;
+  custom_paths: string[];
+  files: Record<string, FileRule>;
+}
+
+export interface SaveSnapshot {
+  id: number;
+  created_at: number;
+  device_id: number | null;
+  device_name: string | null;
+  size_bytes: number;
+  file_count: number;
+  fingerprint: string;
+  base_id: number | null;
+}
+
+export interface SaveList {
+  head: SaveSnapshot | null;
+  snapshots: SaveSnapshot[];
+}
+
+export interface ManifestStatus {
+  url: string | null;
+  entries: number;
+  updated_at: number | null;
+  last_error: string | null;
+}

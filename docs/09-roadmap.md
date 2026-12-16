@@ -17,13 +17,14 @@ Coffer is built in stages. Each stage is usable on its own.
 - Find the game's executable from the `goggame-*.info` file GOG installers leave behind, or let you pick it.
 - Uninstall with the game's own uninstaller.
 
-## 3. Save sync
+## 3. Save sync (done)
 
 - Save locations come from the [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest), which is generated from [PCGamingWiki](https://www.pcgamingwiki.com). It is downloaded by the client at run time (its data is licensed CC BY-NC-SA) and can be overridden per game on the server.
 - Before a game starts from the client, the newest save is pulled; after it exits, the saves are uploaded as a new version. The server keeps several versions per user and game.
 - When both this computer and the server changed since the last sync, the client asks which to keep. Nothing is overwritten silently.
 - Only games launched from the Coffer client are synced, so Coffer stays out of the way of other launchers' own save sync.
 - Saves in the Windows registry follow later.
+- See [Save sync](08-saves.md) for how it works.
 
 ## 4. Mods
 

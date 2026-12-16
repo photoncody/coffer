@@ -73,4 +73,5 @@ docker run -d --name coffer --restart unless-stopped --user 1000:1000 -p 8080:80
 - Every setting: [Configuration](02-configuration.md).
 - Put Coffer behind Nginx Proxy Manager or Traefik: [Reverse proxy](04-reverse-proxy.md).
 - Connect a gaming PC: [Windows client](07-client.md).
-- What is coming (installs, save sync, mods): [Roadmap](08-roadmap.md).
+- How saves follow you between PCs: [Save sync](08-saves.md).
+- What is done and what is next: [Roadmap](09-roadmap.md).

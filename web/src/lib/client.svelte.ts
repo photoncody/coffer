@@ -22,6 +22,21 @@ export interface LaunchTarget {
   working_dir: string;
 }
 
+export interface SyncState {
+  enabled: boolean;
+  last_snapshot_id: number | null;
+  last_fingerprint: string | null;
+  last_synced_at: number | null;
+  force_next_upload: boolean;
+}
+
+/** A `save-sync` event from the client. */
+export interface SyncEvent {
+  game_id: number;
+  phase: 'checking' | 'downloading' | 'uploading' | 'done' | 'error';
+  message: string | null;
+}
+
 export interface InstalledGame {
   game_id: number;
   title: string;
@@ -33,6 +48,7 @@ export interface InstalledGame {
   last_played_at: number | null;
   play_seconds: number;
   running: boolean;
+  save_sync: SyncState;
 }
 
 export interface ClientSettings {
@@ -44,6 +60,7 @@ export interface ClientSettings {
 export const local = $state({
   jobs: {} as Record<number, JobStatus>,
   installed: {} as Record<number, InstalledGame>,
+  sync: {} as Record<number, SyncEvent>,
 });
 
 let listening = false;
@@ -76,6 +93,9 @@ export async function initClient() {
       if (game) game.running = true;
     });
     await listen('game-exited', () => refreshInstalled());
+    await listen<SyncEvent>('save-sync', (e) => {
+      local.sync[e.payload.game_id] = e.payload;
+    });
   }
   await refreshInstalled();
   const jobs = await invoke<JobStatus[]>('install_jobs');

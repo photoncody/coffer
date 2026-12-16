@@ -38,17 +38,20 @@ struct Job {
 }
 
 pub struct GamesState {
-    installed_path: PathBuf,
+    pub(crate) installed_path: PathBuf,
     default_install_dir: PathBuf,
-    installed: Mutex<InstalledGames>,
+    /// For save backups and scratch files.
+    pub(crate) data_dir: PathBuf,
+    pub(crate) installed: Mutex<InstalledGames>,
     jobs: Arc<std::sync::Mutex<HashMap<i64, Job>>>,
     queue: std::sync::Mutex<Option<mpsc::UnboundedSender<InstallJob>>>,
-    running: Arc<Mutex<HashSet<i64>>>,
+    pub(crate) running: Arc<Mutex<HashSet<i64>>>,
 }
 
 impl GamesState {
-    pub fn new(installed_path: PathBuf, default_install_dir: PathBuf) -> Self {
+    pub fn new(installed_path: PathBuf, default_install_dir: PathBuf, data_dir: PathBuf) -> Self {
         Self {
+            data_dir,
             installed: Mutex::new(InstalledGames::load(&installed_path)),
             installed_path,
             default_install_dir,
@@ -242,6 +245,7 @@ pub struct InstalledView {
     last_played_at: Option<i64>,
     play_seconds: u64,
     running: bool,
+    save_sync: crate::saves::sync::SyncState,
 }
 
 #[tauri::command]
@@ -264,6 +268,7 @@ pub async fn installed_games(state: State<'_, ClientState>) -> CommandResult<Vec
             last_played_at: g.last_played_at,
             play_seconds: g.play_seconds,
             running: running.contains(&g.game_id),
+            save_sync: g.save_sync.clone(),
         })
         .collect())
 }
@@ -308,29 +313,35 @@ pub async fn launch_game<R: Runtime>(
             return Err("The game is already running.".into());
         }
     }
+    let _ = app.emit("game-started", game_id);
+    // Bring this PC's saves up to date first (may ask the user).
+    if let Err(e) = crate::savesync::before_launch(&app, &state, &game).await {
+        state.games.running.lock().await.remove(&game_id);
+        let _ = app.emit("game-exited", serde_json::json!({ "game_id": game_id, "seconds": 0 }));
+        return if e == "cancelled" { Ok(()) } else { Err(e) };
+    }
     let started = Instant::now();
     let process =
         match tokio::task::spawn_blocking(move || platform::start(&exe, &launch.args, Some(&working_dir))).await {
             Ok(Ok(p)) => p,
             Ok(Err(e)) => {
                 state.games.running.lock().await.remove(&game_id);
+                let _ = app.emit("game-exited", serde_json::json!({ "game_id": game_id, "seconds": 0 }));
                 return Err(format!("The game could not start: {e}"));
             }
             Err(e) => {
                 state.games.running.lock().await.remove(&game_id);
+                let _ = app.emit("game-exited", serde_json::json!({ "game_id": game_id, "seconds": 0 }));
                 return Err(e.to_string());
             }
         };
-    let _ = app.emit("game-started", game_id);
 
-    // Wait for the game to close, then record the play time. This is where
-    // save sync will hook in.
+    // Wait for the game to close, record the play time and upload the saves.
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         let _ = tokio::task::spawn_blocking(move || process.wait()).await;
         let seconds = started.elapsed().as_secs();
         let state = app2.state::<ClientState>();
-        state.games.running.lock().await.remove(&game_id);
         let mut installed = state.games.installed.lock().await;
         if let Some(record) = installed.get_mut(&server, game_id) {
             record.last_played_at = Some(install::now());
@@ -338,7 +349,12 @@ pub async fn launch_game<R: Runtime>(
         }
         let _ = installed.save(&state.games.installed_path);
         drop(installed);
+        // The game stays marked as running until its saves are uploaded, so
+        // it can't be started, uninstalled or synced again meanwhile.
+        crate::savesync::after_exit(&app2, &server, game_id).await;
+        state.games.running.lock().await.remove(&game_id);
         let _ = app2.emit("game-exited", serde_json::json!({ "game_id": game_id, "seconds": seconds }));
+        let _ = app2.emit("installed-changed", game_id);
     });
     Ok(())
 }

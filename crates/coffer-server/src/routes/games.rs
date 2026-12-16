@@ -21,6 +21,7 @@ pub struct GameRow {
     pub file_name: String,
     pub format: String,
     pub title: String,
+    pub search_title: String,
     pub version: Option<String>,
     pub release_year: Option<i32>,
     pub kind: String,
@@ -41,12 +42,14 @@ pub struct GameRow {
     pub igdb_url: Option<String>,
     pub cover_file: Option<String>,
     pub metadata_updated_at: Option<i64>,
+    pub save_manifest_name: Option<String>,
+    pub save_custom_paths: String,
 }
 
-pub const GAME_COLUMNS: &str = "g.id, g.path, g.file_name, g.format, g.title, g.version, g.release_year, g.kind, \
+pub const GAME_COLUMNS: &str = "g.id, g.path, g.file_name, g.format, g.title, g.search_title, g.version, g.release_year, g.kind, \
     g.early_access, g.no_cache, g.size_bytes, g.present, g.added_at, g.metadata_status, g.metadata_locked, \
     g.igdb_id, g.meta_name, g.description, g.first_release_date, g.genres, g.developers, g.publishers, \
-    g.igdb_url, g.cover_file, g.metadata_updated_at";
+    g.igdb_url, g.cover_file, g.metadata_updated_at, g.save_manifest_name, g.save_custom_paths";
 
 /// SQL condition for "the user may see game `g`". Bind `sees_all` then the user id.
 pub const VISIBLE: &str = "(? OR EXISTS (SELECT 1 FROM user_game_access a WHERE a.user_id = ? AND a.game_id = g.id))";

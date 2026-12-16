@@ -93,6 +93,8 @@ pub async fn delete_user(
     if result.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
+    // Their save versions went with the rows; remove the archives too.
+    let _ = tokio::fs::remove_dir_all(state.saves.user_dir(id)).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

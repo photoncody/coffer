@@ -26,3 +26,28 @@ pub fn start(program: &Path, args: &str, working_dir: Option<&Path>) -> io::Resu
 pub fn free_space(_path: &Path) -> Option<u64> {
     None
 }
+
+/// The folders save paths are resolved against, for a game installed in
+/// `install_dir` (Linux layout; the Linux client is not built yet).
+pub fn save_environment(install_dir: &Path) -> coffer_core::saves::SaveEnvironment {
+    use coffer_core::saves::{Os, SaveEnvironment, Store};
+    let home = std::env::var("HOME").unwrap_or_default();
+    let xdg = |var: &str, fallback: &str| std::env::var(var).ok().or_else(|| Some(format!("{home}/{fallback}")));
+    SaveEnvironment {
+        os: Os::Linux,
+        stores: vec![Store::Gog],
+        root: install_dir.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        game_dir: install_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        user_name: std::env::var("USER").unwrap_or_default(),
+        xdg_data: xdg("XDG_DATA_HOME", ".local/share"),
+        xdg_config: xdg("XDG_CONFIG_HOME", ".config"),
+        home,
+        win_app_data: None,
+        win_local_app_data: None,
+        win_local_app_data_low: None,
+        win_documents: None,
+        win_public: None,
+        win_program_data: None,
+        win_dir: None,
+    }
+}

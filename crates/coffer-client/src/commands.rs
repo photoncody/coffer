@@ -46,7 +46,11 @@ impl ClientState {
         let token = config.server_url.as_deref().and_then(|s| secrets.load(s));
         let default_install_dir = app.path().home_dir()?.join("Games");
         Ok(Self {
-            games: crate::games::GamesState::new(dir.join("installed.json"), default_install_dir),
+            games: crate::games::GamesState::new(
+                dir.join("installed.json"),
+                default_install_dir,
+                app.path().app_data_dir()?,
+            ),
             http: reqwest::Client::builder()
                 .user_agent(concat!("Coffer-Client/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(10))

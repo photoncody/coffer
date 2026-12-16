@@ -2,7 +2,7 @@
 
 The Coffer client is a desktop app for Windows. It shows the same library as the web UI, and installs, starts and removes games on your computer.
 
-> **Status:** installing, playing and uninstalling work. Save sync comes next; see the [Roadmap](08-roadmap.md).
+> **Status:** installing, playing, uninstalling and save sync work; see the [Roadmap](09-roadmap.md).
 
 ## Install the client
 
@@ -34,7 +34,7 @@ Installs run one at a time; the top bar shows the current one.
 
 ## Playing
 
-Choose **Play**. The client notices when the game closes and records when you last played and for how long (save sync will hook in at that moment).
+Choose **Play**. Before the game starts, the client brings its saves up to date from the server; when the game closes, it uploads changed saves and records when you last played and for how long. See [Save sync](08-saves.md).
 
 If the wrong program starts, or none was found, open **Launch options** on the game's page and pick the right executable. You can also add command-line arguments there.
 

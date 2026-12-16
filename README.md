@@ -4,13 +4,14 @@ A self-hosted game library and sync platform for your DRM-free games.
 
 Point Coffer at the folder where you keep your GOG (and similar) game archives. It serves them through a web UI where you can browse and download them, and through a Windows client that connects to your account. No subscription, no telemetry, no cloud.
 
-> **Status: early.** The server, web UI, single sign-on and Docker image work, and the Windows client installs, starts and uninstalls games. Save sync and mods are next. See the [roadmap](docs/08-roadmap.md).
+> **Status: early.** The server, web UI, single sign-on and Docker image work, and the Windows client installs, starts and uninstalls games and syncs their saves. Mods are next. See the [roadmap](docs/09-roadmap.md).
 
 ## Features
 
 - **Your library as it is.** Reads `.zip`, `.rar` and `.7z` archives in place, read-only. Understands GameVault's file name tags (`(W_S)`, `(v1.2)`, `(2017)`, …), so a GameVault library works without renaming.
 - **Web UI.** Browse, search and download from any browser. Downloads resume after interruptions.
 - **Covers and descriptions** from IGDB, with a manual fix when the automatic match is wrong.
+- **Save sync, free.** Saves follow you between PCs when you play from the client, with every version kept on your server and a choice when two PCs disagree. Save locations for 20,000+ games come from the Ludusavi manifest (PCGamingWiki).
 - **Single sign-on** with any OpenID Connect provider (Authentik, Keycloak, Authelia, Pocket ID, …). Admin and user groups come from your identity provider. A local admin account is the fallback for when SSO is down.
 - **Separate users from day one.** Each user has their own devices, and (soon) their own saves. Admins can limit which games a user sees.
 - **Reverse-proxy friendly.** Works behind Nginx Proxy Manager, Traefik and others, on its own subdomain or a sub-path, or with no proxy at all.
@@ -39,13 +40,14 @@ The same pages are available inside Coffer under **Docs**.
 5. [Covers and metadata (IGDB)](docs/05-igdb.md): how to get the free Twitch credentials
 6. [Your library](docs/06-library.md): folder layout and file names
 7. [Windows client](docs/07-client.md)
-8. [Roadmap](docs/08-roadmap.md)
-9. [Development](docs/09-development.md)
+8. [Save sync](docs/08-saves.md)
+9. [Roadmap](docs/09-roadmap.md)
+10. [Development](docs/10-development.md)
 
 ## Credits
 
 - Game metadata and covers: [IGDB](https://www.igdb.com).
-- Save locations (upcoming): the [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest), built from [PCGamingWiki](https://www.pcgamingwiki.com).
+- Save locations: the [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest), built from [PCGamingWiki](https://www.pcgamingwiki.com).
 - File name conventions: [GameVault](https://gamevau.lt), for compatibility with existing libraries.
 
 ## License

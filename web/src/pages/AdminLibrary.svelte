@@ -3,9 +3,10 @@
   import { api, errorMessage } from '../lib/api';
   import { formatBytes, formatDateTime, timeAgo } from '../lib/format';
   import { href } from '../lib/router.svelte';
-  import type { LibraryInfo } from '../lib/types';
+  import type { LibraryInfo, ManifestStatus } from '../lib/types';
 
   let info = $state<LibraryInfo | null>(null);
+  let manifest = $state<ManifestStatus | null>(null);
   let error = $state('');
   let timer: ReturnType<typeof setTimeout> | undefined;
   let destroyed = false;
@@ -19,7 +20,10 @@
     clearTimeout(timer);
     if (destroyed) return;
     try {
-      info = await api<LibraryInfo>('GET', '/admin/library');
+      [info, manifest] = await Promise.all([
+        api<LibraryInfo>('GET', '/admin/library'),
+        api<ManifestStatus>('GET', '/admin/saves/manifest'),
+      ]);
       error = '';
     } catch (e) {
       error = errorMessage(e);
@@ -48,6 +52,15 @@
     try {
       await api('POST', '/admin/metadata/retry');
       schedule(400);
+    } catch (e) {
+      error = errorMessage(e);
+    }
+  }
+
+  async function refreshManifest() {
+    try {
+      await api('POST', '/admin/saves/manifest/refresh');
+      setTimeout(load, 3000);
     } catch (e) {
       error = errorMessage(e);
     }
@@ -132,6 +145,31 @@
         {/if}
       {/if}
     </div>
+
+    {#if manifest}
+      <div class="card stack">
+        <div class="row">
+          <h2>Save locations</h2>
+          <div class="spacer"></div>
+          {#if manifest.url}<button class="btn small" type="button" onclick={refreshManifest}>Check for updates</button>{/if}
+        </div>
+        {#if !manifest.url}
+          <p class="muted">
+            The Ludusavi manifest download is off (<code>COFFER_LUDUSAVI_MANIFEST_URL=off</code>); only save folders added by hand are
+            synced.
+          </p>
+        {:else if manifest.entries}
+          <p class="muted">
+            Save locations of {manifest.entries.toLocaleString()} games from the
+            <a href="https://github.com/mtkennerly/ludusavi-manifest" target="_blank" rel="noreferrer">Ludusavi manifest</a>
+            (built from PCGamingWiki), updated {timeAgo(manifest.updated_at)}. Checked for changes daily.
+          </p>
+        {:else}
+          <p class="muted">The Ludusavi manifest has not been downloaded yet.</p>
+        {/if}
+        {#if manifest.last_error}<div class="alert small">The last update failed: {manifest.last_error}</div>{/if}
+      </div>
+    {/if}
 
     {#if info.missing_games.length}
       <div class="card stack">
