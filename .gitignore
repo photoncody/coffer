@@ -8,3 +8,4 @@ node_modules/
 *.db-shm
 *.db-wal
 /crates/coffer-client/gen
+__pycache__/
