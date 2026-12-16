@@ -29,6 +29,7 @@ pub struct Config {
     /// Save versions kept per user and game.
     pub save_versions: usize,
     pub save_max_bytes: u64,
+    pub mod_max_bytes: u64,
     /// Where the Ludusavi manifest is downloaded from; `None` turns the
     /// download off (only custom save paths work then).
     pub manifest_url: Option<String>,
@@ -184,6 +185,10 @@ impl Config {
             Some(v) => v.parse().context("COFFER_SAVE_MAX_MB must be a whole number")?,
             None => 1024,
         };
+        let mod_max_mb: u64 = match get("COFFER_MOD_MAX_MB")? {
+            Some(v) => v.parse().context("COFFER_MOD_MAX_MB must be a whole number")?,
+            None => 8192,
+        };
         let manifest_url = match get("COFFER_LUDUSAVI_MANIFEST_URL")? {
             Some(v) if v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("none") => None,
             Some(v) => Some(v),
@@ -193,6 +198,7 @@ impl Config {
         Ok(Config {
             save_versions: save_versions.max(1),
             save_max_bytes: save_max_mb.max(1) * 1_048_576,
+            mod_max_bytes: mod_max_mb.max(1) * 1_048_576,
             manifest_url,
             base_url,
             base_path,

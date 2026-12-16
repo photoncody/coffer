@@ -246,6 +246,17 @@ pub struct InstalledView {
     play_seconds: u64,
     running: bool,
     save_sync: crate::saves::sync::SyncState,
+    mods: Vec<InstalledModView>,
+}
+
+#[derive(Serialize)]
+pub struct InstalledModView {
+    mod_id: i64,
+    revision: i64,
+    name: String,
+    version: Option<String>,
+    installed_at: i64,
+    file_count: usize,
 }
 
 #[tauri::command]
@@ -269,6 +280,18 @@ pub async fn installed_games(state: State<'_, ClientState>) -> CommandResult<Vec
             play_seconds: g.play_seconds,
             running: running.contains(&g.game_id),
             save_sync: g.save_sync.clone(),
+            mods: g
+                .mods
+                .iter()
+                .map(|m| InstalledModView {
+                    mod_id: m.mod_id,
+                    revision: m.revision,
+                    name: m.name.clone(),
+                    version: m.version.clone(),
+                    installed_at: m.installed_at,
+                    file_count: m.files.len(),
+                })
+                .collect(),
         })
         .collect())
 }

@@ -2,7 +2,7 @@
 
 The Coffer client is a desktop app for Windows. It shows the same library as the web UI, and installs, starts and removes games on your computer.
 
-> **Status:** installing, playing, uninstalling and save sync work; see the [Roadmap](09-roadmap.md).
+> **Status:** installing, playing, uninstalling, save sync and mods work; see the [Roadmap](10-roadmap.md).
 
 ## Install the client
 

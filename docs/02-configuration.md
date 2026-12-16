@@ -63,6 +63,14 @@ See [Covers and metadata (IGDB)](05-igdb.md) for how to get them.
 
 Saves are stored in `<COFFER_DATA_PATH>/saves`. See [Save sync](08-saves.md).
 
+## Mods
+
+| Variable | Default | Description |
+|---|---|---|
+| `COFFER_MOD_MAX_MB` | `8192` | Largest mod archive an admin can upload, in MB. |
+
+Mod archives are stored in `<COFFER_DATA_PATH>/mods`. See [Mods](09-mods.md).
+
 ## Custom certificate authorities
 
 Coffer trusts the public certificate authorities in its container image. If your identity provider uses a certificate from a private CA, give Coffer a bundle that holds the public CAs **and** yours (`SSL_CERT_FILE` replaces the built-in list, and IGDB still needs the public ones):

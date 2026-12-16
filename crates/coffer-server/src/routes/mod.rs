@@ -3,6 +3,7 @@ mod auth;
 mod devices;
 mod docs;
 mod games;
+mod mods;
 mod saves;
 mod ui;
 
@@ -33,6 +34,8 @@ pub fn router(state: AppState) -> Router {
         .route("/games/{id}/saves/config", get(saves::config))
         .route("/games/{id}/saves", get(saves::list).post(saves::upload).layer(DefaultBodyLimit::disable()))
         .route("/games/{id}/saves/{snapshot}", get(saves::download).delete(saves::delete))
+        .route("/games/{id}/mods", get(mods::list))
+        .route("/games/{id}/mods/{mod_id}/download", get(mods::download))
         .route("/devices", get(devices::list))
         .route("/devices/current", axum::routing::delete(devices::remove_current))
         .route("/devices/{id}", axum::routing::delete(devices::remove))
@@ -50,6 +53,12 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/metadata/search", get(admin::igdb_search))
         .route("/admin/games/{id}/metadata", post(admin::set_metadata))
         .route("/admin/games/{id}/saves", axum::routing::put(saves::admin_set))
+        .route("/admin/games/{id}/mods", post(mods::create))
+        .route("/admin/games/{id}/mods/{mod_id}", axum::routing::put(mods::update).delete(mods::delete))
+        .route(
+            "/admin/games/{id}/mods/{mod_id}/file",
+            axum::routing::put(mods::upload).layer(DefaultBodyLimit::disable()),
+        )
         .route("/admin/saves/manifest", get(saves::manifest_status))
         .route("/admin/saves/manifest/refresh", post(saves::manifest_refresh))
         .route("/admin/saves/manifest/search", get(saves::manifest_search))

@@ -26,10 +26,11 @@ Coffer is built in stages. Each stage is usable on its own.
 - Saves in the Windows registry follow later.
 - See [Save sync](08-saves.md) for how it works.
 
-## 4. Mods
+## 4. Mods (done)
 
-- Mods are archives on the server tied to a game, with a target folder inside the install.
-- The client records every file a mod writes, so it can remove the mod cleanly and update it.
+- Admins upload mod archives for a game in the web UI, with the folder they belong in.
+- The client installs, updates and removes them, recording every file it writes and putting back game files a mod replaced.
+- See [Mods](09-mods.md).
 
 ## Later
 
