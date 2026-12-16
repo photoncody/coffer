@@ -45,8 +45,10 @@ fn parse_content_range(value: &str) -> Option<(u64, u64)> {
 impl Download<'_> {
     /// Downloads to `dest`, calling `progress(done, total)` as data arrives.
     /// A `.part` file from an earlier attempt is continued when the server
-    /// still has the same file.
+    /// still has the same file. The computer is kept from going to sleep
+    /// on its own until the download ends.
     pub async fn run(self, progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
+        let _awake = crate::platform::keep_awake("Coffer is downloading");
         self.run_inner(true, progress).await
     }
 

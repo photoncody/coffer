@@ -22,6 +22,13 @@ pub fn start(program: &Path, args: &str, working_dir: Option<&Path>) -> io::Resu
     command.spawn().map(Process)
 }
 
+/// Keeps the computer awake while alive. Only implemented on Windows so far.
+pub struct KeepAwake;
+
+pub fn keep_awake(_reason: &str) -> Option<KeepAwake> {
+    None
+}
+
 /// Not implemented outside Windows yet; the disk-space check is skipped.
 pub fn free_space(_path: &Path) -> Option<u64> {
     None

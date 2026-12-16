@@ -3,15 +3,20 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Power::{
+    GetPwrCapabilities, POWER_REQUEST_TYPE, PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired,
+    PowerRequestSystemRequired, PowerSetRequest, SYSTEM_POWER_CAPABILITIES,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
 };
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW, WaitForSingleObject,
+    GetExitCodeProcess, INFINITE, OpenProcess, POWER_REQUEST_CONTEXT_SIMPLE_STRING, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, REASON_CONTEXT, REASON_CONTEXT_0,
+    WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Profile, FOLDERID_ProgramData,
@@ -89,6 +94,66 @@ pub fn free_space(path: &Path) -> Option<u64> {
     let mut available = 0u64;
     let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
     (ok != 0).then_some(available)
+}
+
+/// Stops Windows from putting the computer to sleep on its own while this
+/// is alive. Windows shows `reason` in `powercfg /requests`. Sleep the user
+/// asks for (closing the lid, the power button, Start > Sleep) still happens.
+pub struct KeepAwake {
+    handle: HANDLE,
+    kinds: Vec<POWER_REQUEST_TYPE>,
+}
+
+// The request handle is not tied to a thread.
+unsafe impl Send for KeepAwake {}
+unsafe impl Sync for KeepAwake {}
+
+/// Keeps the computer awake until the returned value is dropped. `None` when
+/// Windows refused; the work then goes on without it.
+pub fn keep_awake(reason: &str) -> Option<KeepAwake> {
+    let mut text = wide(OsStr::new(reason));
+    let context = REASON_CONTEXT {
+        Version: 0, // POWER_REQUEST_CONTEXT_VERSION
+        Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+        Reason: REASON_CONTEXT_0 { SimpleReasonString: text.as_mut_ptr() },
+    };
+    let handle = unsafe { PowerCreateRequest(&context) };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut awake = KeepAwake { handle, kinds: Vec::new() };
+    // On Modern Standby laptops running on battery, Windows ends a "system
+    // required" request 5 minutes after the sleep timeout, then sleeps when
+    // the screen turns off. Keeping the screen on is the only way to keep
+    // such a laptop awake for a long download.
+    let mut kinds = vec![PowerRequestSystemRequired];
+    if modern_standby() {
+        kinds.push(PowerRequestDisplayRequired);
+    }
+    for kind in kinds {
+        if unsafe { PowerSetRequest(handle, kind) } != 0 {
+            awake.kinds.push(kind);
+        }
+    }
+    (!awake.kinds.is_empty()).then_some(awake)
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        unsafe {
+            for &kind in &self.kinds {
+                PowerClearRequest(self.handle, kind);
+            }
+            CloseHandle(self.handle);
+        }
+    }
+}
+
+/// Whether this computer uses Modern Standby (S0 low power idle) instead
+/// of traditional sleep.
+fn modern_standby() -> bool {
+    let mut caps: SYSTEM_POWER_CAPABILITIES = unsafe { std::mem::zeroed() };
+    unsafe { GetPwrCapabilities(&mut caps) != 0 && caps.AoAc != 0 }
 }
 
 /// A Windows known folder, e.g. Documents. Unlike environment variables
@@ -219,4 +284,18 @@ pub fn steam_running() -> bool {
 /// Whether the Steam process with this id is still running.
 pub fn process_alive(pid: u32) -> bool {
     is_steam(pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keep_awake_takes_and_releases_a_request() {
+        let awake = keep_awake("Coffer test").expect("Windows refused the power request");
+        assert!(awake.kinds.contains(&PowerRequestSystemRequired));
+        drop(awake);
+        // A second one works after the first is released.
+        assert!(keep_awake("Coffer test").is_some());
+    }
 }
