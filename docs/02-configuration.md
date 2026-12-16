@@ -1,0 +1,70 @@
+# Configuration
+
+Coffer is configured with environment variables. Any variable can instead be given as `<NAME>_FILE` holding the path of a file with the value, which works with Docker secrets (for example `COFFER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc`).
+
+Coffer refuses to start, with a message saying why, when the configuration is incomplete or invalid.
+
+## General
+
+| Variable | Default | Description |
+|---|---|---|
+| `COFFER_BASE_URL` | `http://localhost:8080` | The address users open, e.g. `https://coffer.example.com`. Required with single sign-on. May include a sub-path (`https://example.com/coffer`). Cookies are marked `Secure` when it starts with `https://`. |
+| `COFFER_BIND` | `0.0.0.0:8080` | Address and port to listen on inside the container. |
+| `COFFER_LIBRARY_PATH` | `/games` | Folder with the game archives. Coffer only reads it. |
+| `COFFER_DATA_PATH` | `/data` | Folder for the database and the cover cache. Must be writable. |
+| `COFFER_SCAN_INTERVAL_MINUTES` | `60` | How often the library is rescanned. `0` scans only at startup and on request. |
+| `COFFER_SESSION_DAYS` | `30` | How long a browser stays signed in. |
+| `COFFER_TRUSTED_PROXIES` | (none) | Comma-separated IPs or CIDR ranges of your reverse proxies. Only requests from these may set `X-Forwarded-For`; see [Reverse proxy](04-reverse-proxy.md). |
+| `COFFER_LOG` | `info` | Log detail: `error`, `warn`, `info`, `debug`, or a filter such as `info,coffer_server=debug`. |
+
+## Single sign-on (OpenID Connect)
+
+Single sign-on is on when `COFFER_OIDC_ISSUER` is set. The redirect URI to register with your provider is `<COFFER_BASE_URL>/auth/oidc/callback`, and Coffer logs it at startup.
+
+| Variable | Default | Description |
+|---|---|---|
+| `COFFER_OIDC_ISSUER` | | The issuer URL. For Authentik: `https://auth.example.com/application/o/<slug>/`. |
+| `COFFER_OIDC_CLIENT_ID` | | Client ID from the provider. |
+| `COFFER_OIDC_CLIENT_SECRET` | | Client secret (leave unset for a public client). |
+| `COFFER_OIDC_SCOPES` | `openid profile email` | Scopes to request. Add `groups` if your provider puts groups in their own scope. |
+| `COFFER_OIDC_GROUPS_CLAIM` | `groups` | Claim that lists the user's groups. Dots reach into nested claims, e.g. `realm_access.roles` for Keycloak. |
+| `COFFER_OIDC_ADMIN_GROUP` | | Members of this group are Coffer administrators. |
+| `COFFER_OIDC_USER_GROUP` | | Members of this group may sign in. **When unset, anyone your provider accepts can sign in**, so set it unless the provider already restricts access to the application. Admins may always sign in. |
+| `COFFER_OIDC_USERNAME_CLAIM` | `preferred_username` | Claim used as the Coffer username. |
+| `COFFER_OIDC_BUTTON_LABEL` | `Sign in with SSO` | Text of the sign-in button. |
+
+Group membership is read at every sign-in, so adding someone to (or removing them from) the admin group takes effect the next time they sign in. To lock someone out at once, disable them on the **Users** page.
+
+## Local admin account
+
+| Variable | Default | Description |
+|---|---|---|
+| `COFFER_ADMIN_PASSWORD` | | Turns on the local admin login. At least 12 characters. Changing it changes the password at the next start; removing it disables the account. |
+| `COFFER_ADMIN_USERNAME` | `admin` | Username of the local admin. |
+
+Failed local logins are limited to 10 per address every 15 minutes.
+
+## Metadata (IGDB)
+
+| Variable | Default | Description |
+|---|---|---|
+| `COFFER_IGDB_CLIENT_ID` | | Twitch application client ID. |
+| `COFFER_IGDB_CLIENT_SECRET` | | Twitch application client secret. |
+
+See [Covers and metadata (IGDB)](05-igdb.md) for how to get them.
+
+## Custom certificate authorities
+
+Coffer trusts the public certificate authorities in its container image. If your identity provider uses a certificate from a private CA, give Coffer a bundle that holds the public CAs **and** yours (`SSL_CERT_FILE` replaces the built-in list, and IGDB still needs the public ones):
+
+```sh
+docker run --rm --entrypoint cat ghcr.io/photoncody/coffer:latest /etc/ssl/certs/ca-certificates.crt > ca-bundle.pem
+cat my-ca.pem >> ca-bundle.pem
+```
+
+```yaml
+    environment:
+      SSL_CERT_FILE: /certs/ca-bundle.pem
+    volumes:
+      - ./ca-bundle.pem:/certs/ca-bundle.pem:ro
+```
