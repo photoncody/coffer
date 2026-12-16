@@ -102,11 +102,11 @@
     {#if job.message}<p class="muted small">{job.message}</p>{/if}
   {:else if installed}
     <div class="row">
-      <button class="btn primary large" type="button" onclick={play} disabled={busy || installed.running || !installed.launch}>
+      <button class="btn primary large" type="button" onclick={play} disabled={busy || syncing || installed.running || !installed.launch}>
         {syncing ? 'Syncing saves…' : installed.running ? 'Running' : 'Play'}
       </button>
       <button class="btn" type="button" onclick={openFolder}>Open folder</button>
-      <button class="btn danger" type="button" onclick={uninstall} disabled={busy || installed.running}>Uninstall</button>
+      <button class="btn danger" type="button" onclick={uninstall} disabled={busy || syncing || installed.running}>Uninstall</button>
     </div>
     <p class="muted small">
       Installed in <code>{installed.install_dir}</code> · {formatBytes(installed.size_bytes)}
