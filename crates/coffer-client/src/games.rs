@@ -72,7 +72,9 @@ impl GamesState {
 /// even if it crashes, so a game is never left marked busy.
 pub struct BusyGames {
     dir: PathBuf,
-    held: std::sync::Mutex<HashMap<String, std::fs::File>>,
+    /// Games this process holds, with their locked file (`None` when the
+    /// file couldn't be locked: then only this process knows).
+    held: std::sync::Mutex<HashMap<String, Option<std::fs::File>>>,
 }
 
 impl BusyGames {
@@ -99,16 +101,26 @@ impl BusyGames {
         let Ok(file) = std::fs::File::options().create(true).truncate(false).write(true).open(self.lock_path(&key))
         else {
             // Without a lock file, still keep this process consistent.
+            held.insert(key, None);
             return true;
         };
-        match file.try_lock() {
-            Ok(()) => {
-                held.insert(key, file);
-                true
+        // `is_busy` in another process holds the lock for a moment to look;
+        // a game that is really busy holds it far longer than these retries.
+        for attempt in 0.. {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if attempt < 5 => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(std::fs::TryLockError::WouldBlock) => return false,
+                Err(std::fs::TryLockError::Error(_)) => {
+                    held.insert(key, None);
+                    return true;
+                }
             }
-            Err(std::fs::TryLockError::WouldBlock) => false,
-            Err(std::fs::TryLockError::Error(_)) => true,
         }
+        held.insert(key, Some(file));
+        true
     }
 
     pub fn release(&self, server: &str, game_id: i64) {
@@ -118,7 +130,9 @@ impl BusyGames {
 
     pub fn is_busy(&self, server: &str, game_id: i64) -> bool {
         let key = crate::installed::key(server, game_id);
-        if self.held.lock().unwrap().contains_key(&key) {
+        // Held while looking, so a claim in this process waits for it.
+        let held = self.held.lock().unwrap();
+        if held.contains_key(&key) {
             return true;
         }
         let Ok(file) = std::fs::File::options().write(true).open(self.lock_path(&key)) else { return false };

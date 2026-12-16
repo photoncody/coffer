@@ -16,6 +16,13 @@
       .map((g) => g.game_id),
   );
   const installedCount = $derived(Object.keys(local.installed).length);
+  // Steam may still list games uninstalled while it was open; count only installed ones.
+  const inSteamCount = $derived(
+    Object.values(local.installed).filter((g) => local.steam?.games.includes(g.game_id)).length,
+  );
+  const withoutProgram = $derived(
+    Object.values(local.installed).filter((g) => !g.launch && !local.steam?.games.includes(g.game_id)).length,
+  );
 
   onMount(async () => {
     refreshSteam();
@@ -71,7 +78,7 @@
       <p class="muted">Sign in to Steam on this PC once to add games to it.</p>
     {:else}
       <p>
-        {local.steam.games.length} of {installedCount} installed {installedCount === 1 ? 'game is' : 'games are'} in
+        {inSteamCount} of {installedCount} installed {installedCount === 1 ? 'game is' : 'games are'} in
         Steam for <strong>{local.steam.account}</strong>.
       </p>
       <p class="muted small">
@@ -80,9 +87,19 @@
       </p>
       <div>
         <button class="btn" type="button" onclick={addAll} disabled={busy || notInSteam.length === 0}>
-          {notInSteam.length ? `Add ${notInSteam.length} installed ${notInSteam.length === 1 ? 'game' : 'games'} to Steam` : 'All installed games are in Steam'}
+          {notInSteam.length
+            ? `Add ${notInSteam.length} installed ${notInSteam.length === 1 ? 'game' : 'games'} to Steam`
+            : installedCount > 0 && inSteamCount === installedCount
+              ? 'All installed games are in Steam'
+              : 'No games to add'}
         </button>
       </div>
+      {#if withoutProgram}
+        <p class="muted small">
+          {withoutProgram} installed {withoutProgram === 1 ? "game isn't" : "games aren't"} added until you choose the
+          program to start on {withoutProgram === 1 ? 'its' : 'their'} page.
+        </p>
+      {/if}
     {/if}
   </div>
   <div class="card stack">

@@ -61,3 +61,11 @@ pub fn steam_install() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
 pub fn steam_running() -> bool {
     false
 }
+
+pub fn steam_pid() -> Option<u32> {
+    None
+}
+
+pub fn process_alive(_pid: u32) -> bool {
+    false
+}

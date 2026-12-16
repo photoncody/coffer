@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -35,6 +36,11 @@ pub struct SteamInfo {
     /// Games from the connected server that have a shortcut in that account.
     games: Vec<i64>,
 }
+
+/// Held while Coffer checks whether Steam is running and changes its
+/// shortcuts, so two changes (or a change and a tidy) never overlap, and
+/// until a restarted Steam is up, so the next change sees it running.
+static CHANGING: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Arc::default);
 
 fn find() -> Option<(Steam, PathBuf)> {
     platform::steam_install().map(|(root, exe)| (Steam::new(root), exe))
@@ -103,6 +109,7 @@ fn tidy(steam: &Steam, keys: &HashSet<String>, exe: &std::path::Path) {
 /// Tidies the shortcuts if Steam is installed and closed. Never asks
 /// anything; used at startup and after an uninstall.
 pub async fn tidy_if_closed(state: &ClientState) {
+    let _changing = CHANGING.lock().await;
     let Some(keys) = installed_keys(state) else { return };
     let Ok(exe) = coffer_exe() else { return };
     let _ = tokio::task::spawn_blocking(move || {
@@ -115,17 +122,24 @@ pub async fn tidy_if_closed(state: &ClientState) {
     .await;
 }
 
-/// Asks Steam to exit and waits until it has, so it doesn't overwrite the
-/// shortcuts on its way out.
+/// Asks Steam to exit and waits until its process has ended, so it doesn't
+/// overwrite the shortcuts on its way out. Steam clears its process id in
+/// the registry before it has finished, so the process itself is watched.
 async fn close_steam(steam_exe: &std::path::Path) -> CommandResult<()> {
+    let pid = tokio::task::spawn_blocking(platform::steam_pid).await.ok().flatten();
     std::process::Command::new(steam_exe)
         .arg("-shutdown")
         .spawn()
         .map_err(|e| format!("Coffer couldn't ask Steam to close: {e}"))?;
     for _ in 0..120 {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        if !tokio::task::spawn_blocking(platform::steam_running).await.unwrap_or(true) {
-            // Steam writes its files as it exits; give it a moment.
+        let closed = tokio::task::spawn_blocking(move || {
+            !platform::steam_running() && pid.is_none_or(|pid| !platform::process_alive(pid))
+        })
+        .await
+        .unwrap_or(false);
+        if closed {
+            // Steam's helper processes may still be finishing; give them a moment.
             tokio::time::sleep(Duration::from_secs(1)).await;
             return Ok(());
         }
@@ -133,8 +147,21 @@ async fn close_steam(steam_exe: &std::path::Path) -> CommandResult<()> {
     Err("Steam didn't close. Exit it yourself (Steam menu → Exit), then try again.".into())
 }
 
-fn start_steam(steam_exe: &std::path::Path) {
-    let _ = std::process::Command::new(steam_exe).spawn();
+/// Starts Steam again, keeping other changes out until it is running (or
+/// 30 seconds have passed), so none of them writes while Steam starts.
+fn start_steam(steam_exe: &std::path::Path, changing: tokio::sync::OwnedMutexGuard<()>) {
+    if std::process::Command::new(steam_exe).spawn().is_err() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..60 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if tokio::task::spawn_blocking(platform::steam_running).await.unwrap_or(true) {
+                break;
+            }
+        }
+        drop(changing);
+    });
 }
 
 async fn confirm<R: Runtime>(app: &AppHandle<R>, title: &str, message: String, ok: &str) -> bool {
@@ -166,6 +193,9 @@ async fn change<R: Runtime>(
     additions: Vec<Addition>,
     removals: Vec<String>,
 ) -> CommandResult<bool> {
+    // Waits for any other change, including the "Close Steam?" question it
+    // may be showing.
+    let changing = CHANGING.clone().lock_owned().await;
     let (steam, steam_exe) = find().ok_or("Steam isn't installed on this PC.")?;
     let account = steam.current_account();
     if !additions.is_empty() && account.is_none() {
@@ -215,7 +245,7 @@ async fn change<R: Runtime>(
     .map_err(|e| e.to_string())
     .and_then(|r| r.map_err(|e| format!("Steam's list of games couldn't be changed: {e:#}")));
     if was_running {
-        start_steam(&steam_exe);
+        start_steam(&steam_exe, changing);
     }
     result.map(|()| true)
 }
@@ -378,9 +408,10 @@ async fn launch<R: Runtime>(app: &AppHandle<R>, key: &str) -> CommandResult<()> 
     let launcher = app.state::<Launcher>();
     let (server, game_id) =
         steam::split_key(key).ok_or("This Steam shortcut is damaged. Add the game to Steam again from Coffer.")?;
-    match state.inner.lock().await.config.server_url.clone() {
+    // Without a device token saves can't sync, so the game isn't started.
+    match state.connection().await {
         None => return Err("Coffer isn't connected to a server. Open Coffer and connect it first.".into()),
-        Some(current) if current != server => {
+        Some((current, _)) if current != server => {
             return Err(format!("This shortcut is for a game on {server}, but Coffer is connected to {current}."));
         }
         Some(_) => {}

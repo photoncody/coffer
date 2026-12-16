@@ -8,7 +8,7 @@
 //! exits, so it is only changed while Steam is closed.
 //!
 //! Coffer only ever changes shortcuts it created: those whose launch options
-//! start with [`LAUNCH_FLAG`].
+//! start with [`LAUNCH_FLAG`] followed by a game key.
 
 pub mod vdf;
 
@@ -68,12 +68,27 @@ fn launch_options(key: &str) -> String {
     format!("{LAUNCH_FLAG} \"{key}\"")
 }
 
-/// The game key of a shortcut Coffer created, from its launch options.
+/// The game key of a shortcut Coffer created, from its launch options:
+/// `--steam-launch "<key>"` or `--steam-launch=<key>`, maybe followed by
+/// launch options the user added in Steam.
 fn key_of(entry: &Map) -> Option<String> {
-    let options = entry.str("LaunchOptions")?;
-    let rest = options.trim().strip_prefix(LAUNCH_FLAG)?;
-    let key = rest.trim().trim_matches('"');
-    (!key.is_empty()).then(|| key.to_string())
+    key_in(&entry.str("LaunchOptions")?).map(str::to_string)
+}
+
+fn key_in(options: &str) -> Option<&str> {
+    let rest = options.trim_start().strip_prefix(LAUNCH_FLAG)?;
+    let rest = match rest.strip_prefix('=') {
+        Some(value) => value,
+        None if rest.starts_with(char::is_whitespace) => rest.trim_start(),
+        None => return None,
+    };
+    let key = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?.0,
+        None => rest.split_whitespace().next()?,
+    };
+    // Only a real game key: anything else isn't Coffer's.
+    split_key(key)?;
+    Some(key)
 }
 
 fn quoted(path: &Path) -> String {
@@ -343,7 +358,7 @@ impl Shortcuts {
         if path.exists() && !backup.exists() {
             std::fs::copy(&path, &backup).context("cannot back up Steam's shortcuts")?;
         }
-        let tmp = self.config_dir.join("shortcuts.vdf.coffer-tmp");
+        let tmp = self.config_dir.join(format!("shortcuts.vdf.coffer-{}.tmp", std::process::id()));
         std::fs::write(&tmp, vdf::write_binary(&self.root))?;
         std::fs::rename(&tmp, &path).with_context(|| format!("cannot write {}", path.display()))?;
         self.changed = false;
@@ -361,6 +376,21 @@ fn renumber(list: &mut Map) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_in_launch_options() {
+        let key = Some("https://c.example#7");
+        assert_eq!(key_in(&launch_options("https://c.example#7")), key);
+        assert_eq!(key_in("--steam-launch \"https://c.example#7\" -dx11"), key);
+        assert_eq!(key_in("  --steam-launch=https://c.example#7 -dx11"), key);
+        assert_eq!(key_in("--steam-launch=\"https://c.example#7\""), key);
+        // Not Coffer's.
+        assert_eq!(key_in("--steam-launcher https://c.example#7"), None);
+        assert_eq!(key_in("--steam-launch"), None);
+        assert_eq!(key_in("--steam-launch \"https://c.example\""), None);
+        assert_eq!(key_in("--steam-launch somethingelse"), None);
+        assert_eq!(key_in("-fullscreen --steam-launch \"s#1\""), None);
+    }
 
     fn spec(key: &str, exe: &str) -> ShortcutSpec {
         ShortcutSpec {

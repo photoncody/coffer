@@ -199,14 +199,24 @@ fn process_image(pid: u32) -> Option<PathBuf> {
     }
 }
 
-/// Whether Steam is running. Steam records its process id in the registry
+/// The process id of the running Steam. Steam records it in the registry
 /// while it runs; the process is checked too, in case Steam crashed.
+pub fn steam_pid() -> Option<u32> {
+    let pid = registry_dword(HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess", "pid")?;
+    (pid != 0 && is_steam(pid)).then_some(pid)
+}
+
+fn is_steam(pid: u32) -> bool {
+    process_image(pid)
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case("steam.exe")))
+        .unwrap_or(false)
+}
+
 pub fn steam_running() -> bool {
-    let Some(pid) = registry_dword(HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess", "pid") else {
-        return false;
-    };
-    pid != 0
-        && process_image(pid)
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case("steam.exe")))
-            .unwrap_or(false)
+    steam_pid().is_some()
+}
+
+/// Whether the Steam process with this id is still running.
+pub fn process_alive(pid: u32) -> bool {
+    is_steam(pid)
 }
