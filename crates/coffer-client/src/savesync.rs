@@ -264,7 +264,10 @@ pub async fn upload<R: Runtime>(
     }
     store_state(state, &server, id, sync_state).await;
     let message = match result {
-        Ok(After::Uploaded(snapshot)) => format!("Saves uploaded ({} files).", snapshot.file_count),
+        Ok(After::Uploaded(snapshot)) => match snapshot.file_count {
+            1 => "Saves uploaded (1 file).".to_string(),
+            n => format!("Saves uploaded ({n} files)."),
+        },
         Ok(After::Unchanged) => "Saves are up to date.".to_string(),
         Ok(After::NotConfigured) => "Coffer doesn't know where this game keeps its saves.".to_string(),
         Ok(After::Conflict(_)) => "Not synced yet: you'll be asked again before the next play.".to_string(),
