@@ -188,3 +188,58 @@ mod tests {
         assert_ne!(save_fingerprint(&a), save_fingerprint(&c));
     }
 }
+
+/// A mod for a game, from `GET /api/v1/games/{id}/mods`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModInfo {
+    pub id: i64,
+    pub game_id: i64,
+    pub name: String,
+    pub version: Option<String>,
+    pub description: Option<String>,
+    /// Folder inside the game's install folder the mod is unpacked into,
+    /// with forward slashes; empty for the install folder itself.
+    pub target_dir: String,
+    /// Drop the archive's single top-level folder when unpacking.
+    pub strip_top_folder: bool,
+    /// `None` until an admin uploaded the archive.
+    pub file_name: Option<String>,
+    pub format: Option<ArchiveFormat>,
+    pub size_bytes: i64,
+    pub sha256: Option<String>,
+    /// Goes up by one every time a new archive is uploaded, so clients know
+    /// to offer an update.
+    pub revision: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Whether a mod's target folder stays inside the game's folder on every
+/// operating system: relative, no `..` or `.` segments, no backslashes,
+/// colons or control characters. Empty means the install folder itself.
+pub fn is_safe_target_dir(dir: &str) -> bool {
+    dir.is_empty()
+        || (!dir.starts_with('/')
+            && !dir.ends_with('/')
+            && !dir.chars().any(|c| c == '\\' || c == ':' || c.is_control())
+            && dir.split('/').all(|part| !part.is_empty() && part != "." && part != ".."))
+}
+
+#[cfg(test)]
+mod mod_tests {
+    use super::*;
+
+    #[test]
+    fn target_dirs() {
+        assert!(is_safe_target_dir(""));
+        assert!(is_safe_target_dir("Data"));
+        assert!(is_safe_target_dir("Data/Textures"));
+        assert!(!is_safe_target_dir("/Data"));
+        assert!(!is_safe_target_dir("Data/"));
+        assert!(!is_safe_target_dir("../Windows"));
+        assert!(!is_safe_target_dir("Data/../.."));
+        assert!(!is_safe_target_dir("Data\\..\\.."));
+        assert!(!is_safe_target_dir("C:/Windows"));
+        assert!(!is_safe_target_dir("./Data"));
+    }
+}

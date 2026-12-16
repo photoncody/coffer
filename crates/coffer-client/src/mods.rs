@@ -1,0 +1,287 @@
+//! Putting a mod's files into a game's folder, and taking them out again.
+//!
+//! Every file a mod writes is recorded. A game file the mod overwrites is
+//! first copied to `<game>/.coffer-mods/<mod id>/` and put back when the
+//! mod is removed. A file another installed mod already owns is a conflict:
+//! the install is refused rather than guessing which mod should win.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Folder inside the game folder that holds the game files mods replaced.
+pub const BACKUP_FOLDER: &str = ".coffer-mods";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModFile {
+    /// Relative to the game's install folder, forward slashes.
+    pub path: String,
+    pub sha256: String,
+    /// The game had its own file here, which was backed up.
+    pub replaced_game_file: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstalledMod {
+    pub mod_id: i64,
+    pub revision: i64,
+    pub name: String,
+    pub version: Option<String>,
+    pub installed_at: i64,
+    pub files: Vec<ModFile>,
+}
+
+/// Paths compare case-insensitively on Windows, like the file system.
+fn key(path: &str) -> String {
+    if cfg!(windows) { path.to_lowercase() } else { path.to_string() }
+}
+
+fn backup_dir(install_dir: &Path, mod_id: i64) -> PathBuf {
+    install_dir.join(BACKUP_FOLDER).join(mod_id.to_string())
+}
+
+/// `install_dir` joined with a recorded relative path, refusing anything
+/// that would leave it.
+fn inside(install_dir: &Path, rel: &str) -> Result<PathBuf> {
+    let rel_path = Path::new(rel);
+    if rel.is_empty() || !rel_path.components().all(|c| matches!(c, Component::Normal(_))) {
+        bail!("unsafe path in mod: {rel}");
+    }
+    Ok(install_dir.join(rel_path))
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
+    for entry in std::fs::read_dir(dir)?.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            walk(root, &path, out)?;
+        } else if let Ok(rel) = path.strip_prefix(root) {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    Ok(())
+}
+
+/// The folder whose contents are the mod: the extracted folder, or with
+/// `strip_top_folder` its single top-level folder (if it has exactly one).
+pub fn source_root(extracted: &Path, strip_top_folder: bool) -> PathBuf {
+    if strip_top_folder && let Ok(entries) = std::fs::read_dir(extracted) {
+        let entries: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+        if let [only] = entries.as_slice()
+            && only.file_type().is_ok_and(|t| t.is_dir())
+        {
+            return only.path();
+        }
+    }
+    extracted.to_path_buf()
+}
+
+/// Copies a mod's files from `source` into `install_dir/target_dir`.
+///
+/// `others` maps every file owned by another installed mod (relative path)
+/// to that mod's name. On failure everything already copied is undone.
+pub fn apply(
+    install_dir: &Path,
+    target_dir: &str,
+    source: &Path,
+    mod_id: i64,
+    others: &HashMap<String, String>,
+) -> Result<Vec<ModFile>> {
+    let mut rels = Vec::new();
+    walk(source, source, &mut rels)?;
+    rels.sort();
+    if rels.is_empty() {
+        bail!("the mod archive contains no files");
+    }
+    let dest_rel = |rel: &str| if target_dir.is_empty() { rel.to_string() } else { format!("{target_dir}/{rel}") };
+
+    let mut clashes: Vec<String> = rels
+        .iter()
+        .filter_map(|rel| others.get(&key(&dest_rel(rel))).map(|name| format!("{} ({name})", dest_rel(rel))))
+        .collect();
+    if !clashes.is_empty() {
+        clashes.truncate(5);
+        bail!("the mod would overwrite files of another installed mod: {}. Remove that mod first.", clashes.join(", "));
+    }
+
+    let backups = backup_dir(install_dir, mod_id);
+    let mut done: Vec<ModFile> = Vec::new();
+    for rel in &rels {
+        let result = (|| -> Result<ModFile> {
+            let path = dest_rel(rel);
+            let dest = inside(install_dir, &path)?;
+            let replaced = dest.is_file();
+            if replaced {
+                let backup = inside(&backups, &path)?;
+                std::fs::create_dir_all(backup.parent().expect("has parent"))?;
+                std::fs::copy(&dest, &backup).with_context(|| format!("cannot back up {}", dest.display()))?;
+            }
+            let from = source.join(rel);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+            }
+            std::fs::copy(&from, &dest).with_context(|| format!("cannot write {}", dest.display()))?;
+            Ok(ModFile { sha256: sha256_file(&from)?, path, replaced_game_file: replaced })
+        })();
+        match result {
+            Ok(file) => done.push(file),
+            Err(e) => {
+                let _ = remove(install_dir, mod_id, &done);
+                return Err(e);
+            }
+        }
+    }
+    Ok(done)
+}
+
+/// Removes a mod's files, puts back the game files it replaced and deletes
+/// folders that became empty.
+pub fn remove(install_dir: &Path, mod_id: i64, files: &[ModFile]) -> Result<()> {
+    let backups = backup_dir(install_dir, mod_id);
+    let mut problems = Vec::new();
+    for file in files {
+        let Ok(dest) = inside(install_dir, &file.path) else { continue };
+        if dest.is_file()
+            && let Err(e) = std::fs::remove_file(&dest)
+        {
+            problems.push(format!("{}: {e}", dest.display()));
+            continue;
+        }
+        if file.replaced_game_file
+            && let Ok(backup) = inside(&backups, &file.path)
+            && backup.is_file()
+            && let Err(e) = std::fs::rename(&backup, &dest).or_else(|_| std::fs::copy(&backup, &dest).map(|_| ()))
+        {
+            problems.push(format!("{}: {e}", dest.display()));
+        }
+        // Delete folders the mod created, up to the install folder.
+        let mut dir = dest.parent();
+        while let Some(d) = dir {
+            if d == install_dir || !d.starts_with(install_dir) || std::fs::remove_dir(d).is_err() {
+                break;
+            }
+            dir = d.parent();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&backups);
+    let _ = std::fs::remove_dir(install_dir.join(BACKUP_FOLDER));
+    if !problems.is_empty() {
+        problems.truncate(5);
+        bail!("some files could not be restored (is the game running?): {}", problems.join("; "));
+    }
+    Ok(())
+}
+
+/// Files owned by installed mods other than `except`, for conflict checks.
+pub fn owned_files(mods: &[InstalledMod], except: i64) -> HashMap<String, String> {
+    mods.iter()
+        .filter(|m| m.mod_id != except)
+        .flat_map(|m| m.files.iter().map(move |f| (key(&f.path), m.name.clone())))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn read(path: &Path) -> Option<String> {
+        std::fs::read_to_string(path).ok()
+    }
+
+    #[test]
+    fn apply_and_remove_restore_the_game_exactly() {
+        let game = tempfile::tempdir().unwrap();
+        let install = game.path();
+        write(&install.join("Data/textures/rock.dds"), "original rock");
+        write(&install.join("game.exe"), "MZ");
+
+        let extracted = tempfile::tempdir().unwrap();
+        write(&extracted.path().join("HD Pack/textures/rock.dds"), "hd rock");
+        write(&extracted.path().join("HD Pack/textures/new/tree.dds"), "hd tree");
+        let source = source_root(extracted.path(), true);
+        assert!(source.ends_with("HD Pack"));
+
+        let files = apply(install, "Data", &source, 7, &HashMap::new()).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(read(&install.join("Data/textures/rock.dds")).as_deref(), Some("hd rock"));
+        assert_eq!(read(&install.join("Data/textures/new/tree.dds")).as_deref(), Some("hd tree"));
+        let rock = files.iter().find(|f| f.path == "Data/textures/rock.dds").unwrap();
+        assert!(rock.replaced_game_file);
+        assert!(!files.iter().find(|f| f.path.ends_with("tree.dds")).unwrap().replaced_game_file);
+
+        remove(install, 7, &files).unwrap();
+        assert_eq!(read(&install.join("Data/textures/rock.dds")).as_deref(), Some("original rock"));
+        assert!(!install.join("Data/textures/new").exists(), "folder the mod created is gone");
+        assert!(install.join("Data/textures").is_dir(), "the game's own folder stays");
+        assert!(!install.join(BACKUP_FOLDER).exists());
+        assert_eq!(read(&install.join("game.exe")).as_deref(), Some("MZ"));
+    }
+
+    #[test]
+    fn refuses_files_of_another_mod() {
+        let game = tempfile::tempdir().unwrap();
+        let extracted = tempfile::tempdir().unwrap();
+        write(&extracted.path().join("textures/rock.dds"), "mod B rock");
+        let installed = vec![InstalledMod {
+            mod_id: 1,
+            revision: 1,
+            name: "Mod A".into(),
+            version: None,
+            installed_at: 0,
+            files: vec![ModFile {
+                path: "Data/textures/rock.dds".into(),
+                sha256: String::new(),
+                replaced_game_file: false,
+            }],
+        }];
+        let err = apply(game.path(), "Data", extracted.path(), 2, &owned_files(&installed, 2)).unwrap_err();
+        assert!(err.to_string().contains("Mod A"), "{err}");
+        assert!(!game.path().join("Data").exists(), "nothing was written");
+        // Reinstalling the same mod is not a conflict with itself.
+        assert!(owned_files(&installed, 1).is_empty());
+    }
+
+    #[test]
+    fn without_strip_the_top_folder_is_kept() {
+        let extracted = tempfile::tempdir().unwrap();
+        write(&extracted.path().join("Data/a.esp"), "x");
+        assert_eq!(source_root(extracted.path(), false), extracted.path());
+        // Two top-level entries: nothing to strip.
+        write(&extracted.path().join("readme.txt"), "x");
+        assert_eq!(source_root(extracted.path(), true), extracted.path());
+    }
+
+    #[test]
+    fn recorded_paths_cannot_escape() {
+        let game = tempfile::tempdir().unwrap();
+        let outside = game.path().join("..").join("victim.txt");
+        let bogus = vec![ModFile { path: "../victim.txt".into(), sha256: String::new(), replaced_game_file: false }];
+        let _ = std::fs::write(&outside, "keep me");
+        remove(game.path(), 1, &bogus).unwrap();
+        assert_eq!(read(&outside).as_deref(), Some("keep me"));
+        let _ = std::fs::remove_file(outside);
+    }
+}

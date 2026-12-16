@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import Cover from '../components/Cover.svelte';
   import InstallPanel from '../components/InstallPanel.svelte';
+  import ModsPanel from '../components/ModsPanel.svelte';
   import SavesPanel from '../components/SavesPanel.svelte';
   import { api, downloadUrl, errorMessage, isTauri } from '../lib/api';
   import { formatBytes, formatDate, kindLabel } from '../lib/format';
@@ -126,6 +127,8 @@
       </div>
 
       <SavesPanel {game} />
+
+      <ModsPanel {game} />
 
       {#if session.me?.is_admin}
         <div class="card stack">

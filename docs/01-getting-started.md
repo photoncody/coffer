@@ -94,4 +94,5 @@ Like linuxserver.io images, the container starts as root, gives the data folder 
 - Put Coffer behind Nginx Proxy Manager or Traefik: [Reverse proxy](04-reverse-proxy.md).
 - Connect a gaming PC: [Windows client](07-client.md).
 - How saves follow you between PCs: [Save sync](08-saves.md).
-- What is done and what is next: [Roadmap](09-roadmap.md).
+- Add mods to a game: [Mods](09-mods.md).
+- What is done and what is next: [Roadmap](10-roadmap.md).

@@ -155,3 +155,20 @@ export interface ManifestStatus {
   updated_at: number | null;
   last_error: string | null;
 }
+
+export interface ModInfo {
+  id: number;
+  game_id: number;
+  name: string;
+  version: string | null;
+  description: string | null;
+  target_dir: string;
+  strip_top_folder: boolean;
+  file_name: string | null;
+  format: 'zip' | 'rar' | '7z' | null;
+  size_bytes: number;
+  sha256: string | null;
+  revision: number;
+  created_at: number;
+  updated_at: number;
+}

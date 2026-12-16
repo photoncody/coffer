@@ -33,6 +33,8 @@ pub struct InstalledGame {
     pub play_seconds: u64,
     #[serde(default)]
     pub save_sync: crate::saves::sync::SyncState,
+    #[serde(default)]
+    pub mods: Vec<crate::mods::InstalledMod>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -135,6 +137,7 @@ mod tests {
             last_played_at: None,
             play_seconds: 0,
             save_sync: Default::default(),
+            mods: Vec::new(),
         };
         games.insert(game("https://a", 1));
         games.insert(game("https://b", 1));

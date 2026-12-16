@@ -37,6 +37,25 @@ export interface SyncEvent {
   message: string | null;
 }
 
+export interface InstalledMod {
+  mod_id: number;
+  revision: number;
+  name: string;
+  version: string | null;
+  installed_at: number;
+  file_count: number;
+}
+
+/** A `mod-progress` event from the client. */
+export interface ModProgress {
+  game_id: number;
+  mod_id: number;
+  phase: 'downloading' | 'installing' | 'removing' | 'done' | 'error';
+  done: number;
+  total: number;
+  message: string | null;
+}
+
 export interface InstalledGame {
   game_id: number;
   title: string;
@@ -49,6 +68,7 @@ export interface InstalledGame {
   play_seconds: number;
   running: boolean;
   save_sync: SyncState;
+  mods: InstalledMod[];
 }
 
 export interface ClientSettings {
@@ -61,6 +81,8 @@ export const local = $state({
   jobs: {} as Record<number, JobStatus>,
   installed: {} as Record<number, InstalledGame>,
   sync: {} as Record<number, SyncEvent>,
+  /** Keyed by `${game_id}:${mod_id}`. */
+  mods: {} as Record<string, ModProgress>,
 });
 
 let listening = false;
@@ -93,6 +115,9 @@ export async function initClient() {
       if (game) game.running = true;
     });
     await listen('game-exited', () => refreshInstalled());
+    await listen<ModProgress>('mod-progress', (e) => {
+      local.mods[`${e.payload.game_id}:${e.payload.mod_id}`] = e.payload;
+    });
     await listen<SyncEvent>('save-sync', (e) => {
       local.sync[e.payload.game_id] = e.payload;
     });

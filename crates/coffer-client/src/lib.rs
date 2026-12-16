@@ -10,6 +10,8 @@ mod config;
 mod games;
 pub mod install;
 pub mod installed;
+mod modcmd;
+pub mod mods;
 pub mod platform;
 pub mod saves;
 mod savesync;
@@ -48,6 +50,8 @@ pub fn run() {
             games::open_game_folder,
             games::client_settings,
             games::choose_install_dir,
+            modcmd::install_mod,
+            modcmd::remove_mod,
             savesync::set_save_sync,
             savesync::sync_saves_now,
             savesync::restore_save_version,
