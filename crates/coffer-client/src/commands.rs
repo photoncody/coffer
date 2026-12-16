@@ -16,14 +16,15 @@ use crate::config::ClientConfig;
 use crate::secrets::SecretStore;
 
 pub struct ClientState {
-    http: reqwest::Client,
-    config_path: PathBuf,
+    pub(crate) http: reqwest::Client,
+    pub(crate) config_path: PathBuf,
     secrets: SecretStore,
-    inner: Mutex<Inner>,
+    pub(crate) inner: Mutex<Inner>,
+    pub(crate) games: crate::games::GamesState,
 }
 
-struct Inner {
-    config: ClientConfig,
+pub(crate) struct Inner {
+    pub(crate) config: ClientConfig,
     token: Option<String>,
     pending: Option<PendingPair>,
 }
@@ -41,9 +42,11 @@ impl ClientState {
         let dir = app.path().app_config_dir()?;
         let config_path = dir.join("client.json");
         let config = ClientConfig::load(&config_path);
-        let secrets = SecretStore::new(dir);
+        let secrets = SecretStore::new(dir.clone());
         let token = config.server_url.as_deref().and_then(|s| secrets.load(s));
+        let default_install_dir = app.path().home_dir()?.join("Games");
         Ok(Self {
+            games: crate::games::GamesState::new(dir.join("installed.json"), default_install_dir),
             http: reqwest::Client::builder()
                 .user_agent(concat!("Coffer-Client/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(10))
@@ -55,7 +58,7 @@ impl ClientState {
     }
 
     /// The server URL and token, when connected.
-    async fn connection(&self) -> Option<(String, String)> {
+    pub(crate) async fn connection(&self) -> Option<(String, String)> {
         let inner = self.inner.lock().await;
         Some((inner.config.server_url.clone()?, inner.token.clone()?))
     }
@@ -280,7 +283,9 @@ pub async fn disconnect(state: State<'_, ClientState>) -> CommandResult<()> {
     inner.token = None;
     inner.pending = None;
     inner.config.device_id = None;
-    inner.config.save(&state.config_path).map_err(|e| e.to_string())
+    inner.config.save(&state.config_path).map_err(|e| e.to_string())?;
+    state.games.clear_inactive_jobs();
+    Ok(())
 }
 
 /// Opens a page of the connected (or connecting) server in the browser.
@@ -293,6 +298,27 @@ pub async fn open_url(state: State<'_, ClientState>, url: String) -> CommandResu
     .ok_or("This computer is not connected to a server.")?;
     let url = check_verification_url(&server, &url)?;
     open::that_detached(url.as_str()).map_err(|e| e.to_string())
+}
+
+/// Asks the user to confirm something, with a native Windows dialog.
+/// (`window.confirm` in the page does not wait for an answer in Tauri.)
+#[tauri::command]
+pub async fn confirm_dialog<R: Runtime>(
+    app: AppHandle<R>,
+    message: String,
+    confirm_label: String,
+) -> CommandResult<bool> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .message(message)
+            .title("Coffer")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(confirm_label, "Cancel".to_string()))
+            .blocking_show()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Serves `cofferimg://localhost/cover/<id>` (shown to the page as

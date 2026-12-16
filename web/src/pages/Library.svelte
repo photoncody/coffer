@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Cover from '../components/Cover.svelte';
-  import { api, errorMessage } from '../lib/api';
+  import { api, errorMessage, isTauri } from '../lib/api';
+  import { isActive, local } from '../lib/client.svelte';
   import { formatBytes } from '../lib/format';
   import { href } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
@@ -11,6 +12,7 @@
   let loading = $state(true);
   let error = $state('');
   let search = $state(sessionStorage.getItem('coffer.search') ?? '');
+  let show = $state<'all' | 'installed'>('all');
   let sort = $state<'title' | 'added' | 'size' | 'year'>((localStorage.getItem('coffer.sort') as 'title') ?? 'title');
 
   $effect(() => {
@@ -21,6 +23,7 @@
   const shown = $derived.by(() => {
     const terms = search.toLowerCase().split(/\s+/).filter(Boolean);
     const list = games.filter((g) => {
+      if (show === 'installed' && !local.installed[g.id]) return false;
       const haystack = `${g.title} ${g.genres.join(' ')} ${g.release_year ?? ''}`.toLowerCase();
       return terms.every((t) => haystack.includes(t));
     });
@@ -55,6 +58,12 @@
   </div>
   <div class="spacer"></div>
   <input type="search" placeholder="Search titles and genres" bind:value={search} aria-label="Search the library" />
+  {#if isTauri}
+    <select bind:value={show} aria-label="Show">
+      <option value="all">All games</option>
+      <option value="installed">Installed</option>
+    </select>
+  {/if}
   <select bind:value={sort} aria-label="Sort by">
     <option value="title">Title</option>
     <option value="added">Recently added</option>
@@ -82,7 +91,7 @@
     {/if}
   </div>
 {:else if shown.length === 0}
-  <p class="empty">No games match “{search}”.</p>
+  <p class="empty">{show === 'installed' && !search ? 'No games are installed on this computer yet.' : `No games match “${search}”.`}</p>
 {:else}
   <ul class="grid">
     {#each shown as game (game.id)}
@@ -93,6 +102,11 @@
           <div class="meta muted small">
             {game.release_year ?? ''}
             {#if game.early_access}<span class="badge accent">Early access</span>{/if}
+            {#if isActive(local.jobs[game.id])}
+              <span class="badge accent">Installing…</span>
+            {:else if local.installed[game.id]}
+              <span class="badge success">Installed</span>
+            {/if}
           </div>
         </a>
       </li>

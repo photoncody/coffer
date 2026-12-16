@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Cover from '../components/Cover.svelte';
+  import InstallPanel from '../components/InstallPanel.svelte';
   import { api, downloadUrl, errorMessage, isTauri } from '../lib/api';
   import { formatBytes, formatDate, kindLabel } from '../lib/format';
   import { href } from '../lib/router.svelte';
@@ -93,17 +94,16 @@
         </div>
       </div>
 
-      <div class="row actions">
-        {#if isTauri}
-          <button class="btn primary large" type="button" disabled title="Installing from the client arrives in the next release">
-            Install
-          </button>
-          <span class="muted small">Installing from the client is coming in the next release.</span>
-        {:else if game.present}
-          <a class="btn primary large" href={downloadUrl(game.id)} download>Download</a>
-        {/if}
-        <span class="muted">{formatBytes(game.size_bytes)} · .{game.format}</span>
-      </div>
+      {#if isTauri}
+        <InstallPanel {game} />
+      {:else}
+        <div class="row actions">
+          {#if game.present}
+            <a class="btn primary large" href={downloadUrl(game.id)} download>Download</a>
+          {/if}
+          <span class="muted">{formatBytes(game.size_bytes)} · .{game.format}</span>
+        </div>
+      {/if}
 
       {#if game.description}
         <p class="description">{game.description}</p>

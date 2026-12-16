@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { ask } from '../lib/api';
   import { loadSession, session } from '../lib/session.svelte';
 
   let busy = $state(false);
@@ -11,7 +12,7 @@
   }
 
   async function disconnect() {
-    if (!confirm('Disconnect this computer from the server? You can connect it again later.')) return;
+    if (!(await ask('Disconnect this computer from the server? You can connect it again later.', 'Disconnect'))) return;
     await invoke('disconnect');
     await loadSession();
   }

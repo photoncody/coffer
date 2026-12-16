@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, errorMessage } from '../lib/api';
+  import { api, ask, errorMessage } from '../lib/api';
   import { timeAgo } from '../lib/format';
   import { session } from '../lib/session.svelte';
   import type { AdminUserItem, GameSummary } from '../lib/types';
@@ -39,8 +39,8 @@
   }
 
   async function remove(user: AdminUserItem) {
-    if (!confirm(`Delete ${user.username}? Their devices are removed too. If they can still sign in with single sign-on, a new account is created at their next login.`))
-      return;
+    const message = `Delete ${user.username}? Their devices are removed too. If they can still sign in with single sign-on, a new account is created at their next login.`;
+    if (!(await ask(message, 'Delete'))) return;
     try {
       await api('DELETE', `/admin/users/${user.id}`);
       await load();

@@ -83,6 +83,7 @@ jobs:
           path: |
             target/release/bundle/nsis/*.exe
             target/release/bundle/msi/*.msi
+            target/release/coffer-client.exe
           retention-days: 14
 
   docker:

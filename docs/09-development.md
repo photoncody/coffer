@@ -27,12 +27,21 @@ For UI work, keep the server running and start Vite, which proxies API calls to 
 cd web && npm run dev
 ```
 
-The client is built on Windows (or cross-compiled with the `x86_64-pc-windows-gnu` target):
+The client's installers are built on Windows (CI does this):
 
 ```sh
 cd crates/coffer-client
 npx @tauri-apps/cli@2 build
 ```
+
+The client also builds and its tests run on Linux, which is how most of its logic is tested. It needs a C++ compiler (for the RAR library) and the WebKitGTK development packages; on Debian or Ubuntu:
+
+```sh
+sudo apt install build-essential libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev libxdo-dev
+cargo test -p coffer-client
+```
+
+Cross-compiling the client from Linux to Windows type-checks (`cargo clippy -p coffer-client --target x86_64-pc-windows-gnu`) but does not link, because the RAR library picks its sources by the build machine; build Windows binaries on Windows.
 
 ## Checks
 

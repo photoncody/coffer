@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, errorMessage } from '../lib/api';
+  import { api, ask, errorMessage } from '../lib/api';
   import { formatDate, timeAgo } from '../lib/format';
   import { href } from '../lib/router.svelte';
   import type { Device } from '../lib/types';
@@ -22,7 +22,7 @@
   onMount(load);
 
   async function remove(device: Device) {
-    if (!confirm(`Remove “${device.name}”? It will lose access until it is connected again.`)) return;
+    if (!(await ask(`Remove “${device.name}”? It will lose access until it is connected again.`, 'Remove'))) return;
     try {
       await api('DELETE', `/devices/${device.id}`);
       await load();

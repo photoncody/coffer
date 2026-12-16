@@ -11,6 +11,9 @@ pub struct ClientConfig {
     pub server_url: Option<String>,
     pub device_name: Option<String>,
     pub device_id: Option<i64>,
+    /// Folder games are installed into; `None` means `~/Games`.
+    #[serde(default)]
+    pub install_dir: Option<std::path::PathBuf>,
 }
 
 impl ClientConfig {

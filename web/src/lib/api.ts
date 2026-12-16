@@ -55,6 +55,15 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   return data as T;
 }
 
+/**
+ * Asks the user to confirm an action. Use this instead of `confirm()`: in
+ * the desktop client `window.confirm` does not wait for the answer.
+ */
+export async function ask(message: string, confirmLabel = 'OK'): Promise<boolean> {
+  if (isTauri) return invoke<boolean>('confirm_dialog', { message, confirmLabel });
+  return window.confirm(message);
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
