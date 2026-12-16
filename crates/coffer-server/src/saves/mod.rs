@@ -61,8 +61,10 @@ pub fn config_for<'a>(
     if let Some((_, game)) = entry {
         config.files = game.files.clone();
     }
+    // An admin's path wins over a manifest rule for the same path (which
+    // may be tagged as settings or limited to another OS).
     for path in custom_paths {
-        config.files.entry(path.clone()).or_default();
+        config.files.insert(path.clone(), FileRule::default());
     }
     config.enabled = config.files.values().any(FileRule::is_save);
     config
@@ -101,6 +103,10 @@ mod tests {
         let custom = config_for(Some(&index), Some(""), &["<base>/mysaves".to_string()], ["Celeste"]);
         assert!(custom.enabled);
         assert!(custom.files.contains_key("<base>/mysaves"));
+
+        // A custom path equal to a manifest settings rule becomes a save.
+        let overridden = config_for(Some(&index), None, &["<base>/settings.cfg".to_string()], ["Celeste"]);
+        assert!(overridden.files["<base>/settings.cfg"].is_save());
 
         let unknown = config_for(Some(&index), None, &[], ["Unknown Game"]);
         assert!(!unknown.enabled);

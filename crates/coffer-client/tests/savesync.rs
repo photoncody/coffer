@@ -222,3 +222,81 @@ async fn two_computers_sync_and_resolve_a_conflict() {
     let backups: Vec<_> = std::fs::read_dir(a.work.path().join("backups")).unwrap().collect();
     assert!(!backups.is_empty());
 }
+
+#[tokio::test]
+async fn a_restored_older_version_survives_play_and_becomes_the_newest() {
+    let (server, state) = server().await;
+    configure_saves(&server).await;
+    let http = reqwest::Client::new();
+    let a = Pc::new("PC A", pair(&server, &state, "PC A").await);
+    let mut st = a.state.clone();
+
+    a.write_save("version one");
+    let After::Uploaded(v1) = a.sync(&http, &server.url).upload(&mut st, false).await.unwrap() else { panic!() };
+    a.write_save("version two");
+    let After::Uploaded(v2) = a.sync(&http, &server.url).upload(&mut st, false).await.unwrap() else { panic!() };
+    assert_ne!(v1.id, v2.id);
+
+    // Restore v1, as the "Restore" button does.
+    let sync = a.sync(&http, &server.url);
+    let config = sync.config().await.unwrap();
+    let local = sync.local(&config).await.unwrap();
+    sync.restore(&v1, &local, &mut st).await.unwrap();
+    st.force_next_upload = true;
+    assert_eq!(a.read_save().as_deref(), Some("version one"));
+
+    // Play does not put v2 back...
+    assert_eq!(sync.before_play(&mut st).await.unwrap(), Before::UpToDate);
+    assert_eq!(a.read_save().as_deref(), Some("version one"));
+    // ...and uploading (even without changes) makes it the newest version.
+    let After::Uploaded(v3) = sync.upload(&mut st, false).await.unwrap() else { panic!() };
+    assert_eq!(v3.fingerprint, v1.fingerprint);
+    assert_eq!(sync.list().await.unwrap().head.unwrap().id, v3.id);
+    assert!(!st.force_next_upload);
+}
+
+#[tokio::test]
+async fn an_archive_of_another_game_is_refused_before_writing() {
+    use coffer_client_lib::saves::archive;
+    // A fake server that answers with saves of game 99 for game 1.
+    let source = tempfile::tempdir().unwrap();
+    let env_src = env(source.path(), source.path());
+    let file = source.path().join("AppData/Roaming/TinyStudio/slot1.sav");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "intruder").unwrap();
+    let local = archive::describe(&[file], &env_src).unwrap();
+    let zip_path = source.path().join("wrong.zip");
+    archive::pack(&local, 99, "elsewhere", &zip_path).unwrap();
+    let bytes = std::fs::read(&zip_path).unwrap();
+    let app = axum::Router::new().route(
+        "/api/v1/games/1/saves/5",
+        axum::routing::get(move || {
+            let bytes = bytes.clone();
+            async move { bytes }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let pc = Pc::new("PC", "t".into());
+    pc.write_save("mine");
+    let http = reqwest::Client::new();
+    let sync = pc.sync(&http, &url);
+    let snapshot = coffer_core::api::SaveSnapshot {
+        id: 5,
+        created_at: 0,
+        device_id: None,
+        device_name: None,
+        size_bytes: 0,
+        file_count: 1,
+        fingerprint: String::new(),
+        base_id: None,
+    };
+    let mine = archive::describe(&[pc.save_file()], &env(pc.games.path(), pc.home.path())).unwrap();
+    let mut st = SyncState::default();
+    let err = sync.restore(&snapshot, &mine, &mut st).await.unwrap_err();
+    assert!(err.to_string().contains("another game"), "{err}");
+    assert_eq!(pc.read_save().as_deref(), Some("mine"));
+    assert!(!pc.work.path().join("backups").exists(), "no backup should be made for a refused archive");
+}

@@ -203,6 +203,7 @@ fn portable_roots(env: &SaveEnvironment) -> Vec<(&'static str, String)> {
     let base = format!("{}/{}", trim_slash(&env.root), env.game_dir);
     let mut roots: Vec<(&'static str, String)> = [
         ("base", Some(base)),
+        ("root", Some(env.root.clone())),
         ("winLocalAppDataLow", env.win_local_app_data_low.clone()),
         ("winLocalAppData", env.win_local_app_data.clone()),
         ("winAppData", env.win_app_data.clone()),
@@ -232,28 +233,48 @@ fn portable_roots(env: &SaveEnvironment) -> Vec<(&'static str, String)> {
 pub fn to_portable(path: &str, env: &SaveEnvironment) -> Option<String> {
     let path = path.replace('\\', "/");
     let windows = env.os == Os::Windows;
+    let bytes = path.as_bytes();
     for (name, root) in portable_roots(env) {
-        let matches = if windows {
-            path.len() > root.len() && path[..root.len()].eq_ignore_ascii_case(&root)
-        } else {
-            path.len() > root.len() && path.starts_with(&root)
-        };
-        if matches && path.as_bytes()[root.len()] == b'/' {
-            return Some(format!("<{name}>{}", &path[root.len()..]));
+        let root = root.as_bytes();
+        // Compare bytes, not string slices: a root's length may fall inside
+        // a multi-byte character of the path. The byte after the root must
+        // be '/', which also makes the split below a character boundary.
+        if bytes.len() <= root.len() || bytes[root.len()] != b'/' {
+            continue;
+        }
+        let head = &bytes[..root.len()];
+        let matches = if windows { head.eq_ignore_ascii_case(root) } else { head == root };
+        if matches {
+            let portable = format!("<{name}>{}", &path[root.len()..]);
+            return is_safe_portable(&portable).then_some(portable);
         }
     }
     None
 }
 
+/// Whether a portable path names a file inside its placeholder's folder on
+/// every operating system: no `..` or `.` segments, no empty segments, and
+/// no backslashes, colons or control characters (on Windows `\` separates
+/// folders and `:` starts drive letters and alternate data streams).
+pub fn is_safe_portable(portable: &str) -> bool {
+    let Some(rest) = portable.strip_prefix('<') else { return false };
+    let Some((name, tail)) = rest.split_once('>') else { return false };
+    let Some(tail) = tail.strip_prefix('/') else { return false };
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric())
+        && !tail.is_empty()
+        && !tail.chars().any(|c| c == '\\' || c == ':' || c.is_control())
+        && tail.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
 /// The real path for a portable path on this computer; `None` when the
 /// placeholder is unknown here or the path tries to leave its folder.
 pub fn from_portable(portable: &str, env: &SaveEnvironment) -> Option<String> {
-    let rest = portable.strip_prefix('<')?;
-    let (name, tail) = rest.split_once('>')?;
-    let tail = tail.strip_prefix('/')?;
-    if tail.is_empty() || tail.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+    if !is_safe_portable(portable) {
         return None;
     }
+    let (name, tail) = portable[1..].split_once('>')?;
+    let tail = &tail[1..];
     let root = portable_roots(env).into_iter().find(|(n, _)| *n == name)?.1;
     Some(format!("{root}/{tail}"))
 }
@@ -364,6 +385,37 @@ mod tests {
         assert!(from_portable("<nope>/x", &env).is_none());
         assert!(from_portable("C:/x", &env).is_none());
         assert!(from_portable("<xdgData>/x", &env).is_none());
+        // Windows separators and drive/stream syntax cannot sneak out.
+        assert!(from_portable("<base>/..\\..\\Windows\\evil.dll", &env).is_none());
+        assert!(from_portable("<winAppData>/Game\\..\\..\\Startup\\x.bat", &env).is_none());
+        assert!(from_portable("<base>/C:/Windows/x", &env).is_none());
+        assert!(from_portable("<base>/save.dat:stream", &env).is_none());
+        assert!(from_portable("<base>/a\u{0}b", &env).is_none());
+        assert!(from_portable("<base>/saves/slot 1.dat", &env).is_some());
+    }
+
+    #[test]
+    fn non_ascii_paths_do_not_panic() {
+        let mut env = windows_env();
+        env.win_documents = Some("C:/Users/me/Documents".into());
+        // A root whose byte length ends inside the "é".
+        env.win_local_app_data = Some("C:/Users/me/Documents/ab".into());
+        assert_eq!(
+            to_portable("C:/Users/me/Documents/abé/save.dat", &env).as_deref(),
+            Some("<winDocuments>/abé/save.dat")
+        );
+        assert_eq!(to_portable("C:/Users/José/x.sav", &env), None);
+    }
+
+    #[test]
+    fn root_placeholder_round_trips() {
+        let env = windows_env();
+        // Inside the game's own folder <base> wins; next to it, <root>.
+        assert_eq!(to_portable("D:/Games/Hollow Knight/s.dat", &env).unwrap(), "<base>/s.dat");
+        assert_eq!(to_portable("D:/Games/Shared Saves/s.dat", &env).unwrap(), "<root>/Shared Saves/s.dat");
+        let mut other = windows_env();
+        other.root = "E:/Library".into();
+        assert_eq!(from_portable("<root>/Shared Saves/s.dat", &other).unwrap(), "E:/Library/Shared Saves/s.dat");
     }
 
     #[test]

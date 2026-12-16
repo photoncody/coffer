@@ -242,6 +242,8 @@ impl Manifest {
             if self.index().is_none() {
                 self.load_cached().await?;
             }
+            // The check worked, so an earlier failure no longer applies.
+            self.status.write().unwrap().last_error = None;
             return Ok(());
         }
         if !response.status().is_success() {
@@ -316,6 +318,38 @@ Only Registry:
         );
         assert_eq!(loose_key("Game of the Year"), ("gameoftheyear".into(), None));
         assert_eq!(loose_key("Witcher 3 GOTY"), ("witcheriii".into(), Some("goty")));
+    }
+
+    /// A failed refresh followed by "not modified" clears the error.
+    #[tokio::test]
+    async fn not_modified_clears_an_earlier_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let app = axum::Router::new().route(
+            "/manifest.yaml",
+            axum::routing::get(move || {
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if n == 0 { axum::http::StatusCode::BAD_GATEWAY } else { axum::http::StatusCode::NOT_MODIFIED }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/manifest.yaml", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(data.path().join("ludusavi-manifest.yaml"), SAMPLE).unwrap();
+        std::fs::write(data.path().join("ludusavi-manifest.etag"), "\"abc\"").unwrap();
+        let manifest = Manifest::new(Some(url), data.path()).unwrap();
+        assert!(manifest.load_cached().await.unwrap());
+
+        assert!(manifest.refresh().await.is_err());
+        assert!(manifest.status().last_error.is_some());
+        manifest.refresh().await.unwrap();
+        assert_eq!(manifest.status().last_error, None);
+        assert_eq!(manifest.status().entries, 3);
     }
 
     #[test]

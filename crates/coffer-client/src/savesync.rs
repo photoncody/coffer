@@ -172,9 +172,13 @@ pub async fn before_launch<R: Runtime>(
             {
                 Choice::First => {
                     emit(app, id, "downloading", None);
-                    let config = sync.config().await.map_err(|e| format!("{e:#}"))?;
-                    let local = sync.local(&config).await.map_err(|e| format!("{e:#}"))?;
-                    match sync.restore(&head, &local, &mut sync_state).await {
+                    let restored = async {
+                        let config = sync.config().await?;
+                        let local = sync.local(&config).await?;
+                        sync.restore(&head, &local, &mut sync_state).await
+                    }
+                    .await;
+                    match restored {
                         Ok(()) => {
                             emit(app, id, "done", Some(format!("Saves from {} were downloaded.", describe(&head))));
                             Ok(())
@@ -297,11 +301,17 @@ async fn installed(state: &ClientState, game_id: i64) -> CommandResult<(String, 
     Ok((server, game))
 }
 
-async fn not_running(state: &ClientState, game_id: i64) -> CommandResult<()> {
-    if state.games.running.lock().await.contains(&game_id) {
-        return Err("Close the game first.".into());
+/// Marks the game busy (as if running) for the duration of a manual sync,
+/// so it can't be started, uninstalled or synced twice meanwhile.
+async fn claim(state: &ClientState, game_id: i64) -> CommandResult<()> {
+    if !state.games.running.lock().await.insert(game_id) {
+        return Err("The game is running or its saves are being synced. Try again when it is done.".into());
     }
     Ok(())
+}
+
+async fn release(state: &ClientState, game_id: i64) {
+    state.games.running.lock().await.remove(&game_id);
 }
 
 #[tauri::command]
@@ -319,9 +329,11 @@ pub async fn sync_saves_now<R: Runtime>(
     state: State<'_, ClientState>,
     game_id: i64,
 ) -> CommandResult<String> {
-    not_running(&state, game_id).await?;
     let (_, game) = installed(&state, game_id).await?;
-    upload(&app, &state, &game).await
+    claim(&state, game_id).await?;
+    let result = upload(&app, &state, &game).await;
+    release(&state, game_id).await;
+    result
 }
 
 /// Replaces this PC's saves with a chosen server version (the UI asks
@@ -333,29 +345,41 @@ pub async fn restore_save_version<R: Runtime>(
     game_id: i64,
     snapshot_id: i64,
 ) -> CommandResult<()> {
-    not_running(&state, game_id).await?;
     let (server, game) = installed(&state, game_id).await?;
-    let (_, token, device) = context(&state).await.ok_or("This computer is not connected to a server.")?;
-    let sync = make_sync(&state, &server, &token, &device, &game);
+    claim(&state, game_id).await?;
+    let result = restore_version(&app, &state, &server, &game, snapshot_id).await;
+    release(&state, game_id).await;
+    result
+}
+
+async fn restore_version<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &ClientState,
+    server: &str,
+    game: &InstalledGame,
+    snapshot_id: i64,
+) -> CommandResult<()> {
+    let game_id = game.game_id;
+    let (_, token, device) = context(state).await.ok_or("This computer is not connected to a server.")?;
+    let sync = make_sync(state, server, &token, &device, game);
     let list = sync.list().await.map_err(|e| format!("{e:#}"))?;
     let snapshot =
         list.snapshots.iter().find(|s| s.id == snapshot_id).cloned().ok_or("That version no longer exists.")?;
     let config = sync.config().await.map_err(|e| format!("{e:#}"))?;
     let local = sync.local(&config).await.map_err(|e| format!("{e:#}"))?;
     let mut sync_state = game.save_sync.clone();
-    emit(&app, game_id, "downloading", None);
-    let result = sync.restore(&snapshot, &local, &mut sync_state).await;
-    // An older version was chosen on purpose: the next upload may replace
-    // the newer ones instead of reporting a conflict.
-    sync_state.force_next_upload = list.head.is_some_and(|h| h.id != snapshot.id);
-    store_state(&state, &server, game_id, sync_state).await;
-    match result {
+    emit(app, game_id, "downloading", None);
+    match sync.restore(&snapshot, &local, &mut sync_state).await {
         Ok(()) => {
-            emit(&app, game_id, "done", Some(format!("Restored the saves from {}.", describe(&snapshot))));
+            // An older version was chosen on purpose: keep it on the next
+            // Play, and let the next upload make it the newest version.
+            sync_state.force_next_upload = list.head.is_some_and(|h| h.id != snapshot.id);
+            store_state(state, server, game_id, sync_state).await;
+            emit(app, game_id, "done", Some(format!("Restored the saves from {}.", describe(&snapshot))));
             Ok(())
         }
         Err(e) => {
-            emit(&app, game_id, "error", Some(format!("Restoring failed: {e:#}")));
+            emit(app, game_id, "error", Some(format!("Restoring failed: {e:#}")));
             Err(format!("{e:#}"))
         }
     }

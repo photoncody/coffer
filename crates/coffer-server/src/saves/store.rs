@@ -193,7 +193,7 @@ pub fn validate(path: &Path, game_id: i64) -> Result<SaveMetadata> {
     ensure!(meta.game_id == game_id, "the archive holds saves of another game");
     ensure!(meta.fingerprint == save_fingerprint(&meta.files), "the archive's fingerprint does not match its files");
     for f in &meta.files {
-        if !f.path.starts_with('<') || f.path.split('/').any(|p| p == ".." || p.is_empty()) {
+        if !coffer_core::saves::is_safe_portable(&f.path) {
             bail!("the archive contains an unsafe path: {}", f.path);
         }
         let entry = zip.by_name(&f.path).with_context(|| format!("the archive lacks {}", f.path))?;
@@ -253,6 +253,10 @@ pub mod tests {
         assert!(validate(&path, 4).is_err());
 
         std::fs::write(&path, archive(3, &[("<base>/../evil.dll", b"x")])).unwrap();
+        assert!(validate(&path, 3).unwrap_err().to_string().contains("unsafe"));
+        std::fs::write(&path, archive(3, &[("<base>/..\\..\\Windows\\evil.dll", b"x")])).unwrap();
+        assert!(validate(&path, 3).unwrap_err().to_string().contains("unsafe"));
+        std::fs::write(&path, archive(3, &[("<winAppData>/C:/evil.bat", b"x")])).unwrap();
         assert!(validate(&path, 3).unwrap_err().to_string().contains("unsafe"));
         std::fs::write(&path, b"not a zip").unwrap();
         assert!(validate(&path, 3).is_err());

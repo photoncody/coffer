@@ -123,6 +123,11 @@ impl Sync<'_> {
         if !config.enabled {
             return Ok(Before::NotConfigured);
         }
+        if state.force_next_upload {
+            // The user chose this PC's saves (or restored an older version)
+            // over the server's; keep them until they have been uploaded.
+            return Ok(Before::UpToDate);
+        }
         let Some(head) = self.list().await?.head else {
             return Ok(Before::UpToDate); // Nothing on the server yet.
         };
@@ -176,13 +181,14 @@ impl Sync<'_> {
         };
         let archive_path = file.clone();
         let result = tokio::task::spawn_blocking(move || -> Result<()> {
-            std::fs::create_dir_all(&backups)?;
-            archive::backup(&local, game_id, &backups, 10).context("backing up this PC's saves failed")?;
+            // Check the archive before touching anything on disk.
             let meta = archive::read_metadata(&archive_path)?;
-            archive::restore(&archive_path, &env)?;
             if meta.game_id != game_id {
                 bail!("the server sent saves of another game");
             }
+            std::fs::create_dir_all(&backups)?;
+            archive::backup(&local, game_id, &backups, 10).context("backing up this PC's saves failed")?;
+            archive::restore(&archive_path, &env)?;
             Ok(())
         })
         .await?;
@@ -203,7 +209,7 @@ impl Sync<'_> {
         let Some(fingerprint) = local.fingerprint.clone() else {
             return Ok(After::Unchanged); // No saves yet; never delete the server's.
         };
-        if Some(&fingerprint) == state.last_fingerprint.as_ref() && !force {
+        if Some(&fingerprint) == state.last_fingerprint.as_ref() && !force && !state.force_next_upload {
             return Ok(After::Unchanged);
         }
         tokio::fs::create_dir_all(&self.work_dir).await?;

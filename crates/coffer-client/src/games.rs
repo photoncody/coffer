@@ -342,7 +342,6 @@ pub async fn launch_game<R: Runtime>(
         let _ = tokio::task::spawn_blocking(move || process.wait()).await;
         let seconds = started.elapsed().as_secs();
         let state = app2.state::<ClientState>();
-        state.games.running.lock().await.remove(&game_id);
         let mut installed = state.games.installed.lock().await;
         if let Some(record) = installed.get_mut(&server, game_id) {
             record.last_played_at = Some(install::now());
@@ -350,8 +349,11 @@ pub async fn launch_game<R: Runtime>(
         }
         let _ = installed.save(&state.games.installed_path);
         drop(installed);
-        let _ = app2.emit("game-exited", serde_json::json!({ "game_id": game_id, "seconds": seconds }));
+        // The game stays marked as running until its saves are uploaded, so
+        // it can't be started, uninstalled or synced again meanwhile.
         crate::savesync::after_exit(&app2, &server, game_id).await;
+        state.games.running.lock().await.remove(&game_id);
+        let _ = app2.emit("game-exited", serde_json::json!({ "game_id": game_id, "seconds": seconds }));
         let _ = app2.emit("installed-changed", game_id);
     });
     Ok(())

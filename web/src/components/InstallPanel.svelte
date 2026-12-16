@@ -10,6 +10,8 @@
   let { game }: { game: GameDetail } = $props();
 
   const job = $derived(local.jobs[game.id]);
+  const syncEvent = $derived(local.sync[game.id]);
+  const syncing = $derived(!!syncEvent && ['checking', 'downloading', 'uploading'].includes(syncEvent.phase));
   const installed = $derived(local.installed[game.id]);
   const active = $derived(isActive(job));
   const percent = $derived(job && job.total > 0 ? Math.min(100, Math.floor((job.done / job.total) * 100)) : null);
@@ -101,7 +103,7 @@
   {:else if installed}
     <div class="row">
       <button class="btn primary large" type="button" onclick={play} disabled={busy || installed.running || !installed.launch}>
-        {installed.running ? 'Running' : 'Play'}
+        {syncing ? 'Syncing saves…' : installed.running ? 'Running' : 'Play'}
       </button>
       <button class="btn" type="button" onclick={openFolder}>Open folder</button>
       <button class="btn danger" type="button" onclick={uninstall} disabled={busy || installed.running}>Uninstall</button>
