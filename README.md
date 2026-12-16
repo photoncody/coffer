@@ -21,9 +21,9 @@ Point Coffer at the folder where you keep your GOG (and similar) game archives. 
 ## Quick start
 
 ```sh
-mkdir -p coffer/data && sudo chown 1000:1000 coffer/data && cd coffer
+mkdir coffer && cd coffer
 curl -o docker-compose.yml https://raw.githubusercontent.com/photoncody/coffer/main/docker-compose.example.yml
-# edit docker-compose.yml: your games folder, COFFER_BASE_URL, passwords
+# edit docker-compose.yml: your games folder, PUID/PGID, COFFER_BASE_URL, passwords
 docker compose up -d
 ```
 

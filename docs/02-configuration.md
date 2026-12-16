@@ -4,6 +4,17 @@ Coffer is configured with environment variables. Any variable can instead be giv
 
 Coffer refuses to start, with a message saying why, when the configuration is incomplete or invalid.
 
+## Container
+
+| Variable | Default | Description |
+|---|---|---|
+| `PUID` | `1000` | User the container runs Coffer as. It must be able to read the library; the data folder is given to it at startup. Unraid: `99`. |
+| `PGID` | `1000` | Group the container runs Coffer as. Unraid: `100`. |
+| `UMASK` | `022` | Permissions mask for files Coffer creates. |
+| `TZ` | `UTC` | Time zone for log timestamps, e.g. `America/New_York`. |
+
+These work like in linuxserver.io images. They are ignored when the container is started with Docker's `user:` setting.
+
 ## General
 
 | Variable | Default | Description |

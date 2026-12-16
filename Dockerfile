@@ -23,21 +23,22 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 # --- Runtime ----------------------------------------------------------------
 FROM alpine:3.22
-RUN apk add --no-cache ca-certificates tzdata \
-    && addgroup -g 1000 coffer \
-    && adduser -D -H -u 1000 -G coffer coffer \
-    && mkdir -p /data /games \
-    && chown coffer:coffer /data
+RUN apk add --no-cache ca-certificates tzdata su-exec \
+    && mkdir -p /data /games
 COPY --from=build /coffer /usr/local/bin/coffer
+COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/coffer-entrypoint
 
-ENV COFFER_LIBRARY_PATH=/games \
+# PUID/PGID: the user Coffer runs as and that owns /data (Unraid: 99/100).
+ENV PUID=1000 \
+    PGID=1000 \
+    UMASK=022 \
+    COFFER_LIBRARY_PATH=/games \
     COFFER_DATA_PATH=/data \
     COFFER_BIND=0.0.0.0:8080
-USER 1000:1000
 EXPOSE 8080
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD ["coffer", "healthcheck"]
-ENTRYPOINT ["coffer"]
+ENTRYPOINT ["coffer-entrypoint"]
 CMD ["serve"]
 
 LABEL org.opencontainers.image.title="Coffer" \

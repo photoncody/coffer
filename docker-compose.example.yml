@@ -5,12 +5,13 @@ services:
     image: ghcr.io/photoncody/coffer:latest
     container_name: coffer
     restart: unless-stopped
-    # Must be able to read the games and write ./data (create it first:
-    #   mkdir data && sudo chown 1000:1000 data).
-    user: "1000:1000"
     ports:
       - "8080:8080"
     environment:
+      # The user and group Coffer runs as. It must be able to read your
+      # games; ./data is given to it automatically. Unraid: 99 and 100.
+      PUID: 1000
+      PGID: 1000
       COFFER_BASE_URL: https://coffer.example.com
 
       # Single sign-on (docs/03-authentik.md)
