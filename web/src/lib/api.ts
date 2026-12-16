@@ -1,4 +1,5 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { choose } from './questions.svelte';
 import { basePath } from './router.svelte';
 
 /** True inside the Coffer desktop client. */
@@ -56,12 +57,12 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 }
 
 /**
- * Asks the user to confirm an action. Use this instead of `confirm()`: in
- * the desktop client `window.confirm` does not wait for the answer.
+ * Asks the user to confirm an action, in a dialog in the page. Use this
+ * instead of `confirm()`: in the desktop client `window.confirm` does not
+ * wait for the answer, and a controller can't work a native dialog.
  */
 export async function ask(message: string, confirmLabel = 'OK'): Promise<boolean> {
-  if (isTauri) return invoke<boolean>('confirm_dialog', { message, confirmLabel });
-  return window.confirm(message);
+  return (await choose(message, [confirmLabel, 'Cancel'])) === 0;
 }
 
 export function errorMessage(error: unknown): string {

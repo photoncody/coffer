@@ -19,6 +19,9 @@
   import NotFound from './pages/NotFound.svelte';
   import Pair from './pages/Pair.svelte';
   import SteamLaunch from './pages/SteamLaunch.svelte';
+  import QuestionDialog from './components/QuestionDialog.svelte';
+  import { controller, pageChanged, startController } from './lib/controller.svelte';
+  import { followClientQuestions } from './lib/questions.svelte';
 
   // The status window of a game started from Steam shows only that.
   const steamLaunch = isTauri && getCurrentWindow().label === 'steam-launch';
@@ -55,7 +58,14 @@
   const returnTo = $derived(router.path === '/login' ? '/' : router.path + (router.query.size ? `?${router.query}` : ''));
 
   onMount(() => {
-    if (!steamLaunch) loadSession();
+    if (steamLaunch) return;
+    loadSession();
+    startController();
+    if (isTauri) followClientQuestions();
+  });
+
+  $effect(() => {
+    pageChanged(router.path + (router.query.size ? `?${router.query}` : ''));
   });
 
   // In the desktop client, follow installs once connected and clear on disconnect.
@@ -171,7 +181,57 @@
   </main>
 {/if}
 
+{#if !steamLaunch}
+  <QuestionDialog />
+  {#if controller.active}
+    <div class="controller-hints small" aria-hidden="true">
+      {#if controller.picking}
+        <span><kbd>↑↓</kbd> Choose</span>
+        <span><kbd>A</kbd> Done</span>
+      {:else}
+        <span><kbd>A</kbd> Select</span>
+        <span><kbd>B</kbd> Back</span>
+        <span><kbd>LB</kbd><kbd>RB</kbd> Sections</span>
+        <span><kbd>R</kbd> Scroll</span>
+      {/if}
+    </div>
+  {/if}
+{/if}
+
 <style>
+  .controller-hints {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    z-index: 20;
+    display: flex;
+    gap: 16px;
+    padding: 6px 14px;
+    color: var(--text-muted);
+    background: rgb(23 26 33 / 92%);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    pointer-events: none;
+  }
+
+  .controller-hints span {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .controller-hints kbd {
+    min-width: 1.6em;
+    padding: 0 5px;
+    font: inherit;
+    font-weight: 700;
+    text-align: center;
+    color: var(--text);
+    background: var(--bg-hover);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+  }
+
   .splash {
     display: grid;
     place-items: center;

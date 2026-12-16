@@ -7,6 +7,7 @@
 
 mod commands;
 mod config;
+mod dialogs;
 mod games;
 pub mod install;
 pub mod installed;
@@ -29,11 +30,12 @@ pub fn run() {
         .setup(move |app| {
             let state = commands::ClientState::load(app.handle())?;
             app.manage(state);
+            app.manage(dialogs::Questions::default());
             if let Some(key) = steam_launch.clone() {
                 steamcmd::start_launcher(app.handle(), key)?;
                 return Ok(());
             }
-            let config = app.config().app.windows.iter().find(|w| w.label == "main").cloned();
+            let config = app.config().app.windows.iter().find(|w| w.label == dialogs::MAIN_WINDOW).cloned();
             if let Some(config) = config {
                 tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.build()?;
             }
@@ -44,6 +46,12 @@ pub fn run() {
             });
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // Questions the main window was showing can't be answered any more.
+            if window.label() == dialogs::MAIN_WINDOW && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<dialogs::Questions>().cancel_all();
+            }
+        })
         .register_asynchronous_uri_scheme_protocol("cofferimg", commands::image_protocol)
         .invoke_handler(tauri::generate_handler![
             commands::client_info,
@@ -53,7 +61,8 @@ pub fn run() {
             commands::api_request,
             commands::disconnect,
             commands::open_url,
-            commands::confirm_dialog,
+            dialogs::open_questions,
+            dialogs::answer_question,
             games::install_game,
             games::cancel_install,
             games::install_jobs,

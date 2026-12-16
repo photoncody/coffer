@@ -38,6 +38,11 @@ Coffer is built in stages. Each stage is usable on its own.
 - Covers from IGDB in the Steam library; shortcuts are removed on uninstall and repaired when Coffer moves.
 - See [Windows client](07-client.md#playing-through-steam).
 
+## 6. Controller (done)
+
+- Use the client with a game controller: move between buttons and links, open games, answer questions and switch sections without a mouse.
+- See [Windows client](07-client.md#using-a-controller).
+
 ## Later
 
 - Linux client. Everything Windows-specific (registry, installers, shortcuts) sits behind one layer in the client, so Linux is a second implementation of that layer.

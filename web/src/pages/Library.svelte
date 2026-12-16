@@ -94,9 +94,9 @@
   <p class="empty">{show === 'installed' && !search ? 'No games are installed on this computer yet.' : `No games match “${search}”.`}</p>
 {:else}
   <ul class="grid">
-    {#each shown as game (game.id)}
+    {#each shown as game, i (game.id)}
       <li>
-        <a class="tile" href={href(`/games/${game.id}`)}>
+        <a class="tile" href={href(`/games/${game.id}`)} data-controller-default={i === 0 ? '' : undefined}>
           <Cover {game} />
           <div class="title" title={game.title}>{game.title}</div>
           <div class="meta muted small">

@@ -9,6 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use crate::commands::ClientState;
+use crate::dialogs::{self, Kind};
 use crate::installed::InstalledGame;
 use crate::saves::sync::{After, Before, Sync, SyncState, backups_dir};
 
@@ -35,7 +36,7 @@ enum Choice {
     Later,
 }
 
-/// A native dialog with two choices and a way out.
+/// Two choices and a way out.
 async fn ask<R: Runtime>(
     app: &AppHandle<R>,
     title: &str,
@@ -44,52 +45,15 @@ async fn ask<R: Runtime>(
     second: &str,
     later: &str,
 ) -> Choice {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
-    let (app, title, first, second, later) =
-        (app.clone(), title.to_string(), first.to_string(), second.to_string(), later.to_string());
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = app
-            .dialog()
-            .message(message)
-            .title(title)
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::YesNoCancelCustom(first.clone(), second.clone(), later));
-        // In front of the status window of a game started from Steam.
-        if let Some(window) = app.get_webview_window(crate::steamcmd::LAUNCH_WINDOW) {
-            let _ = window.show();
-            dialog = dialog.parent(&window);
-        }
-        let result = dialog.blocking_show_with_result();
-        match result {
-            MessageDialogResult::Yes => Choice::First,
-            MessageDialogResult::No => Choice::Second,
-            MessageDialogResult::Custom(label) if label == first => Choice::First,
-            MessageDialogResult::Custom(label) if label == second => Choice::Second,
-            _ => Choice::Later,
-        }
-    })
-    .await
-    .unwrap_or(Choice::Later)
+    match dialogs::ask(app, title, message, Kind::Warning, &[first, second, later]).await {
+        0 => Choice::First,
+        1 => Choice::Second,
+        _ => Choice::Later,
+    }
 }
 
 async fn confirm<R: Runtime>(app: &AppHandle<R>, title: &str, message: String, ok: &str) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    let (app, title, ok) = (app.clone(), title.to_string(), ok.to_string());
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = app
-            .dialog()
-            .message(message)
-            .title(title)
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(ok, "Cancel".to_string()));
-        if let Some(window) = app.get_webview_window(crate::steamcmd::LAUNCH_WINDOW) {
-            let _ = window.show();
-            dialog = dialog.parent(&window);
-        }
-        dialog.blocking_show()
-    })
-    .await
-    .unwrap_or(false)
+    dialogs::ask(app, title, message, Kind::Warning, &[ok, "Cancel"]).await == 0
 }
 
 fn ago(unix: i64) -> String {

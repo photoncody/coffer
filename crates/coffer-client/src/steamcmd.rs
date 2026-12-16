@@ -165,18 +165,7 @@ fn start_steam(steam_exe: &std::path::Path, changing: tokio::sync::OwnedMutexGua
 }
 
 async fn confirm<R: Runtime>(app: &AppHandle<R>, title: &str, message: String, ok: &str) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    let (app, title, ok) = (app.clone(), title.to_string(), ok.to_string());
-    tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
-            .message(message)
-            .title(title)
-            .kind(MessageDialogKind::Info)
-            .buttons(MessageDialogButtons::OkCancelCustom(ok, "Cancel".to_string()))
-            .blocking_show()
-    })
-    .await
-    .unwrap_or(false)
+    crate::dialogs::ask(app, title, message, crate::dialogs::Kind::Info, &[ok, "Cancel"]).await == 0
 }
 
 /// A shortcut to add, with the cover for Steam's library.
