@@ -1,6 +1,6 @@
 # Configuration
 
-Coffer is configured with environment variables. Any variable can instead be given as `<NAME>_FILE` holding the path of a file with the value, which works with Docker secrets (for example `COFFER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc`).
+Coffer is configured with environment variables. Any `COFFER_*` variable can instead be given as `<NAME>_FILE` holding the path of a file with the value, which works with Docker secrets (for example `COFFER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc`).
 
 Coffer refuses to start, with a message saying why, when the configuration is incomplete or invalid.
 
@@ -13,7 +13,7 @@ Coffer refuses to start, with a message saying why, when the configuration is in
 | `UMASK` | `022` | Permissions mask for files Coffer creates. |
 | `TZ` | `UTC` | Time zone for log timestamps, e.g. `America/New_York`. |
 
-These work like in linuxserver.io images. They are ignored when the container is started with Docker's `user:` setting.
+`PUID`, `PGID` and `UMASK` work like in linuxserver.io images and are ignored when the container is started with Docker's `user:` setting. `TZ` applies regardless.
 
 ## General
 

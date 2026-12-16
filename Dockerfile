@@ -24,7 +24,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # --- Runtime ----------------------------------------------------------------
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates tzdata su-exec \
-    && mkdir -p /data /games
+    && mkdir -p /data /games \
+    && chown 1000:1000 /data
 COPY --from=build /coffer /usr/local/bin/coffer
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/coffer-entrypoint
 
