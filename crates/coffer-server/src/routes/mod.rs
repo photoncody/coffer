@@ -3,9 +3,11 @@ mod auth;
 mod devices;
 mod docs;
 mod games;
+mod saves;
 mod ui;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::response::Redirect;
 use axum::routing::{get, patch, post};
@@ -28,6 +30,9 @@ pub fn router(state: AppState) -> Router {
         .route("/games/{id}", get(games::detail))
         .route("/games/{id}/cover", get(games::cover))
         .route("/games/{id}/download", get(games::download))
+        .route("/games/{id}/saves/config", get(saves::config))
+        .route("/games/{id}/saves", get(saves::list).post(saves::upload).layer(DefaultBodyLimit::disable()))
+        .route("/games/{id}/saves/{snapshot}", get(saves::download).delete(saves::delete))
         .route("/devices", get(devices::list))
         .route("/devices/current", axum::routing::delete(devices::remove_current))
         .route("/devices/{id}", axum::routing::delete(devices::remove))
@@ -44,6 +49,10 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/metadata/retry", post(admin::retry_metadata))
         .route("/admin/metadata/search", get(admin::igdb_search))
         .route("/admin/games/{id}/metadata", post(admin::set_metadata))
+        .route("/admin/games/{id}/saves", axum::routing::put(saves::admin_set))
+        .route("/admin/saves/manifest", get(saves::manifest_status))
+        .route("/admin/saves/manifest/refresh", post(saves::manifest_refresh))
+        .route("/admin/saves/manifest/search", get(saves::manifest_search))
         .fallback(|| async { AppError::NotFound });
 
     let app = Router::new()

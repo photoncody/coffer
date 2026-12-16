@@ -25,11 +25,13 @@ url.workspace = true
 argon2 = "0.5"
 axum = { version = "0.8", features = ["macros"] }
 base64 = "0.22"
+futures-util = "0.3"
 ipnet = "2"
 mime_guess = "2"
 openidconnect = { version = "4", default-features = false, features = ["reqwest"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rand = "0.8"
+serde_yaml = "0.9"
 rust-embed = { version = "8", features = ["include-exclude"] }
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
@@ -37,6 +39,7 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "trace", "set-header"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 walkdir = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile = "3"

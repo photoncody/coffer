@@ -34,8 +34,10 @@ tokio.workspace = true
 url.workspace = true
 
 futures-util = "0.3"
+glob = "0.3"
 open = "5"
 sevenz-rust2 = "0.28"
+sha2 = "0.10"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 unrar = "0.5"
@@ -46,6 +48,7 @@ keyring = { version = "3", features = ["windows-native"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Shell",
@@ -54,5 +57,7 @@ windows-sys = { version = "0.59", features = [
 
 [dev-dependencies]
 axum = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["cookies", "json"] }
+serde_json.workspace = true
 coffer-server = { path = "../coffer-server" }
 tempfile = "3"

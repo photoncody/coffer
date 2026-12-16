@@ -11,6 +11,8 @@ mod games;
 pub mod install;
 pub mod installed;
 pub mod platform;
+pub mod saves;
+mod savesync;
 mod secrets;
 
 use tauri::Manager;
@@ -46,6 +48,10 @@ pub fn run() {
             games::open_game_folder,
             games::client_settings,
             games::choose_install_dir,
+            savesync::set_save_sync,
+            savesync::sync_saves_now,
+            savesync::restore_save_version,
+            savesync::open_save_backups,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Coffer");

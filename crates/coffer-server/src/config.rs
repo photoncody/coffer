@@ -26,6 +26,12 @@ pub struct Config {
     pub igdb: Option<IgdbConfig>,
     pub scan_interval: Option<Duration>,
     pub session_days: i64,
+    /// Save versions kept per user and game.
+    pub save_versions: usize,
+    pub save_max_bytes: u64,
+    /// Where the Ludusavi manifest is downloaded from; `None` turns the
+    /// download off (only custom save paths work then).
+    pub manifest_url: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -170,7 +176,24 @@ impl Config {
             None => 30,
         };
 
+        let save_versions: usize = match get("COFFER_SAVE_VERSIONS")? {
+            Some(v) => v.parse().context("COFFER_SAVE_VERSIONS must be a whole number")?,
+            None => 10,
+        };
+        let save_max_mb: u64 = match get("COFFER_SAVE_MAX_MB")? {
+            Some(v) => v.parse().context("COFFER_SAVE_MAX_MB must be a whole number")?,
+            None => 1024,
+        };
+        let manifest_url = match get("COFFER_LUDUSAVI_MANIFEST_URL")? {
+            Some(v) if v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("none") => None,
+            Some(v) => Some(v),
+            None => Some(crate::saves::manifest::DEFAULT_URL.to_string()),
+        };
+
         Ok(Config {
+            save_versions: save_versions.max(1),
+            save_max_bytes: save_max_mb.max(1) * 1_048_576,
+            manifest_url,
             base_url,
             base_path,
             bind,
@@ -217,6 +240,11 @@ mod tests {
         assert_eq!(c.base_path, "");
         assert_eq!(c.local_admin.unwrap().username, "admin");
         assert_eq!(c.scan_interval, Some(Duration::from_secs(3600)));
+        assert_eq!(c.save_versions, 10);
+        assert_eq!(c.save_max_bytes, 1024 * 1_048_576);
+        assert!(c.manifest_url.unwrap().contains("ludusavi-manifest"));
+        let off = cfg(&[("COFFER_ADMIN_PASSWORD", "correct horse battery"), ("COFFER_LUDUSAVI_MANIFEST_URL", "off")]);
+        assert!(off.unwrap().manifest_url.is_none());
     }
 
     #[test]

@@ -53,6 +53,16 @@ Failed local logins are limited to 10 per address every 15 minutes.
 
 See [Covers and metadata (IGDB)](05-igdb.md) for how to get them.
 
+## Save sync
+
+| Variable | Default | Description |
+|---|---|---|
+| `COFFER_SAVE_VERSIONS` | `10` | Save versions kept per user and game; older ones are deleted. |
+| `COFFER_SAVE_MAX_MB` | `1024` | Largest save upload accepted, in MB. |
+| `COFFER_LUDUSAVI_MANIFEST_URL` | the manifest on GitHub | Where the save-location manifest is downloaded from. `off` turns the download off; then only save folders added by hand are synced. |
+
+Saves are stored in `<COFFER_DATA_PATH>/saves`. See [Save sync](08-saves.md).
+
 ## Custom certificate authorities
 
 Coffer trusts the public certificate authorities in its container image. If your identity provider uses a certificate from a private CA, give Coffer a bundle that holds the public CAs **and** yours (`SSL_CERT_FILE` replaces the built-in list, and IGDB still needs the public ones):

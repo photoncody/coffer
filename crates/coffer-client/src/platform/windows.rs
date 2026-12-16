@@ -5,8 +5,13 @@ use std::path::Path;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
-use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Profile, FOLDERID_ProgramData,
+    FOLDERID_Public, FOLDERID_RoamingAppData, FOLDERID_Windows, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
+    SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 fn wide(s: &OsStr) -> Vec<u16> {
@@ -78,4 +83,41 @@ pub fn free_space(path: &Path) -> Option<u64> {
     let mut available = 0u64;
     let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
     (ok != 0).then_some(available)
+}
+
+/// A Windows known folder, e.g. Documents. Unlike environment variables
+/// this follows redirection (Documents moved to OneDrive or another disk).
+fn known_folder(id: &windows_sys::core::GUID) -> Option<String> {
+    let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) };
+    let result = (hr == 0 && !raw.is_null()).then(|| {
+        let len = (0..).take_while(|&i| unsafe { *raw.add(i) } != 0).count();
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) })
+    });
+    unsafe { CoTaskMemFree(raw as *const std::ffi::c_void) };
+    result
+}
+
+/// The folders save paths are resolved against, for a game installed in
+/// `install_dir`.
+pub fn save_environment(install_dir: &Path) -> coffer_core::saves::SaveEnvironment {
+    use coffer_core::saves::{Os, SaveEnvironment, Store};
+    let env = |name: &str| std::env::var(name).ok();
+    SaveEnvironment {
+        os: Os::Windows,
+        stores: vec![Store::Gog],
+        root: install_dir.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        game_dir: install_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        home: known_folder(&FOLDERID_Profile).or_else(|| env("USERPROFILE")).unwrap_or_default(),
+        user_name: env("USERNAME").unwrap_or_default(),
+        win_app_data: known_folder(&FOLDERID_RoamingAppData).or_else(|| env("APPDATA")),
+        win_local_app_data: known_folder(&FOLDERID_LocalAppData).or_else(|| env("LOCALAPPDATA")),
+        win_local_app_data_low: known_folder(&FOLDERID_LocalAppDataLow),
+        win_documents: known_folder(&FOLDERID_Documents),
+        win_public: known_folder(&FOLDERID_Public).or_else(|| env("PUBLIC")),
+        win_program_data: known_folder(&FOLDERID_ProgramData).or_else(|| env("PROGRAMDATA")),
+        win_dir: known_folder(&FOLDERID_Windows).or_else(|| env("WINDIR")),
+        xdg_data: None,
+        xdg_config: None,
+    }
 }

@@ -82,6 +82,17 @@ pub struct ManifestGame {
     /// Folder names the game is commonly installed under.
     #[serde(default)]
     pub install_dir: BTreeMap<String, serde_json::Value>,
+    /// Set when this entry is only another name for a different entry.
+    #[serde(default)]
+    pub alias: Option<String>,
+}
+
+impl FileRule {
+    /// Coffer syncs saves, not settings: a rule tagged only `config`
+    /// usually holds machine-specific options such as the resolution.
+    pub fn is_save(&self) -> bool {
+        self.tags.is_empty() || self.tags.contains(&Tag::Save)
+    }
 }
 
 /// The folders placeholders expand to on one machine, for one installed game.
@@ -186,6 +197,67 @@ fn expand(template: &str, env: &SaveEnvironment) -> Option<String> {
     Some(out.replace('\\', "/"))
 }
 
+/// The folders a placeholder may stand for, longest value first, so the most
+/// specific one wins (`<winLocalAppDataLow>` before `<home>`).
+fn portable_roots(env: &SaveEnvironment) -> Vec<(&'static str, String)> {
+    let base = format!("{}/{}", trim_slash(&env.root), env.game_dir);
+    let mut roots: Vec<(&'static str, String)> = [
+        ("base", Some(base)),
+        ("winLocalAppDataLow", env.win_local_app_data_low.clone()),
+        ("winLocalAppData", env.win_local_app_data.clone()),
+        ("winAppData", env.win_app_data.clone()),
+        ("winDocuments", env.win_documents.clone()),
+        ("winPublic", env.win_public.clone()),
+        ("winProgramData", env.win_program_data.clone()),
+        ("winDir", env.win_dir.clone()),
+        ("xdgData", env.xdg_data.clone()),
+        ("xdgConfig", env.xdg_config.clone()),
+        ("home", Some(env.home.clone())),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| {
+        let value = trim_slash(&value?.replace('\\', "/")).to_string();
+        (!value.is_empty()).then_some((name, value))
+    })
+    .collect();
+    roots.sort_by_key(|r| std::cmp::Reverse(r.1.len()));
+    roots
+}
+
+/// Turns a save file's real path into a path that works on any computer,
+/// e.g. `C:/Users/me/AppData/Roaming/Game/save.dat` into
+/// `<winAppData>/Game/save.dat`. Saves are stored on the server this way
+/// and expanded again with [`from_portable`] on the computer that restores
+/// them, where the user name or drive may differ.
+pub fn to_portable(path: &str, env: &SaveEnvironment) -> Option<String> {
+    let path = path.replace('\\', "/");
+    let windows = env.os == Os::Windows;
+    for (name, root) in portable_roots(env) {
+        let matches = if windows {
+            path.len() > root.len() && path[..root.len()].eq_ignore_ascii_case(&root)
+        } else {
+            path.len() > root.len() && path.starts_with(&root)
+        };
+        if matches && path.as_bytes()[root.len()] == b'/' {
+            return Some(format!("<{name}>{}", &path[root.len()..]));
+        }
+    }
+    None
+}
+
+/// The real path for a portable path on this computer; `None` when the
+/// placeholder is unknown here or the path tries to leave its folder.
+pub fn from_portable(portable: &str, env: &SaveEnvironment) -> Option<String> {
+    let rest = portable.strip_prefix('<')?;
+    let (name, tail) = rest.split_once('>')?;
+    let tail = tail.strip_prefix('/')?;
+    if tail.is_empty() || tail.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+        return None;
+    }
+    let root = portable_roots(env).into_iter().find(|(n, _)| *n == name)?.1;
+    Some(format!("{root}/{tail}"))
+}
+
 fn trim_slash(s: &str) -> &str {
     s.trim_end_matches(['/', '\\'])
 }
@@ -260,6 +332,46 @@ mod tests {
         let mut game = ManifestGame::default();
         game.files.insert("<xdgData>/game".into(), rule(vec![]));
         assert!(resolve_file_rules(&game, &windows_env()).is_empty());
+    }
+
+    #[test]
+    fn portable_paths_round_trip() {
+        let env = windows_env();
+        let file = "C:\\Users\\me\\AppData\\LocalLow\\Team Cherry\\Hollow Knight\\user1.dat";
+        let portable = to_portable(file, &env).unwrap();
+        assert_eq!(portable, "<winLocalAppDataLow>/Team Cherry/Hollow Knight/user1.dat");
+        assert_eq!(to_portable("D:/Games/Hollow Knight/saves/a.sav", &env).unwrap(), "<base>/saves/a.sav");
+        assert_eq!(to_portable("c:/users/ME/Documents/My Games/x.sav", &env).unwrap(), "<winDocuments>/My Games/x.sav");
+        assert_eq!(to_portable("C:/Users/me/odd/x.sav", &env).unwrap(), "<home>/odd/x.sav");
+        assert_eq!(to_portable("E:/elsewhere/x.sav", &env), None);
+
+        // Restored on another computer with another user name.
+        let mut other = windows_env();
+        other.home = "C:/Users/you".into();
+        other.win_local_app_data_low = Some("C:/Users/you/AppData/LocalLow".into());
+        assert_eq!(
+            from_portable(&portable, &other).unwrap(),
+            "C:/Users/you/AppData/LocalLow/Team Cherry/Hollow Knight/user1.dat"
+        );
+    }
+
+    #[test]
+    fn from_portable_refuses_escapes() {
+        let env = windows_env();
+        assert!(from_portable("<base>/../../Windows/evil.dll", &env).is_none());
+        assert!(from_portable("<base>/a/./b", &env).is_none());
+        assert!(from_portable("<base>/", &env).is_none());
+        assert!(from_portable("<nope>/x", &env).is_none());
+        assert!(from_portable("C:/x", &env).is_none());
+        assert!(from_portable("<xdgData>/x", &env).is_none());
+    }
+
+    #[test]
+    fn config_only_rules_are_not_saves() {
+        assert!(FileRule { tags: vec![Tag::Save], when: vec![] }.is_save());
+        assert!(FileRule { tags: vec![], when: vec![] }.is_save());
+        assert!(!FileRule { tags: vec![Tag::Config], when: vec![] }.is_save());
+        assert!(FileRule { tags: vec![Tag::Config, Tag::Save], when: vec![] }.is_save());
     }
 
     #[test]

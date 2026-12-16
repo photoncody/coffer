@@ -250,6 +250,7 @@ impl InstallJob {
             installed_at: now(),
             last_played_at: None,
             play_seconds: 0,
+            save_sync: Default::default(),
         };
         std::fs::write(target.join(MARKER_FILE), serde_json::to_vec_pretty(&record)?)
             .context("cannot write to the install folder")?;
@@ -373,6 +374,7 @@ mod tests {
             size_bytes: 0,
             last_played_at: None,
             play_seconds: 0,
+            save_sync: Default::default(),
         };
         assert!(uninstall(&record).await.is_err());
         assert!(install.exists());
