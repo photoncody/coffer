@@ -17,12 +17,15 @@ case "$PUID$PGID" in
 esac
 umask "${UMASK:-022}"
 
-data="${COFFER_DATA_PATH:-/data}"
-mkdir -p "$data"
-if [ "$(stat -c %u:%g "$data")" != "$PUID:$PGID" ]; then
-    echo "coffer: giving $data to $PUID:$PGID"
-    chown -R "$PUID:$PGID" "$data"
+if [ "${1:-serve}" = "serve" ]; then
+    data="${COFFER_DATA_PATH:-/data}"
+    mkdir -p "$data"
+    if [ "$(stat -c %u:%g "$data")" != "$PUID:$PGID" ]; then
+        echo "coffer: giving $data to $PUID:$PGID"
+        chown -R "$PUID:$PGID" "$data"
+    fi
+
+    echo "coffer: running as $PUID:$PGID (umask $(umask))"
 fi
 
-echo "coffer: running as $PUID:$PGID (umask $(umask))"
 exec su-exec "$PUID:$PGID" coffer "$@"
