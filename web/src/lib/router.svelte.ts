@@ -54,7 +54,11 @@ export function navigate(to: string, options: { replace?: boolean } = {}) {
 /** Goes to the previous page of the app, or to the library if there is none. */
 export function back() {
   if (depth() > 0) history.back();
-  else if (router.path !== '/') navigate('/');
+  else if (router.path !== '/') {
+    // In place of this page, so that back from the library doesn't return here.
+    navigate('/', { replace: true });
+    window.scrollTo(0, 0);
+  }
 }
 
 window.addEventListener('popstate', () => router.sync());

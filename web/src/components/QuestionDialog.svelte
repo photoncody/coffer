@@ -19,15 +19,20 @@
     }
   });
 
+  // Escape. Keep the dialog open for the questions after this one.
   function onCancel(event: Event) {
+    // Pressed twice in a row, the browser closes the dialog anyway (and may
+    // skip this event): onClose answers the question then, once.
+    if (!event.cancelable) return;
     event.preventDefault();
     cancelQuestion();
   }
 
-  // The browser may close the dialog itself (Escape pressed twice): show it
-  // again while questions are waiting.
+  // Closed with questions still waiting: the browser did it, for Escape.
+  // That answers the question on screen; the next one, if any, then shows
+  // with its way out focused, as always.
   function onClose() {
-    if (questions.open.length && dialog && !dialog.open) dialog.showModal();
+    if (questions.open.length && dialog && !dialog.open) cancelQuestion();
   }
 </script>
 

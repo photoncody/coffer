@@ -100,16 +100,20 @@ function poll(now: number) {
   }
   const { buttons, scroll } = state;
   if (stale) {
+    // What is held now repeats only once let go and pressed again.
     stale = false;
     held = buttons;
+    repeatAt.clear();
     return;
   }
   const pressed = (b: string) => buttons.has(b) && !held.has(b);
   for (const direction of ['up', 'down', 'left', 'right'] as const) {
-    if (pressed(direction)) {
+    if (!buttons.has(direction)) {
+      repeatAt.delete(direction);
+    } else if (pressed(direction)) {
       repeatAt.set(direction, now + REPEAT_DELAY);
       input(() => onDirection(direction));
-    } else if (buttons.has(direction) && now >= (repeatAt.get(direction) ?? Infinity)) {
+    } else if (now >= (repeatAt.get(direction) ?? Infinity)) {
       repeatAt.set(direction, now + REPEAT_EVERY);
       input(() => onDirection(direction));
     }
@@ -137,6 +141,8 @@ function input(action: () => void) {
 
 /** Mouse or keyboard again: hide the controller's focus and hints. */
 function leave() {
+  // The focus is the mouse's or keyboard's now: a page still loading doesn't take it.
+  clearInterval(settle);
   if (!controller.active) return;
   controller.active = false;
   setPicking(false);
@@ -149,7 +155,8 @@ let mouseY = -1;
 // Browsers send a mousemove when the page scrolls under a still mouse;
 // only a real move counts.
 function onMouseMove(e: MouseEvent) {
-  const moved = Math.abs(e.screenX - mouseX) + Math.abs(e.screenY - mouseY) > 3;
+  // The first one only tells where the mouse is.
+  const moved = mouseX >= 0 && Math.abs(e.screenX - mouseX) + Math.abs(e.screenY - mouseY) > 3;
   mouseX = e.screenX;
   mouseY = e.screenY;
   if (moved) leave();
@@ -361,7 +368,8 @@ function onA() {
   }
   // Typing needs a keyboard; the field already has the focus for it.
   if (isTextField(el)) return;
-  remember(el);
+  // An answer to a question isn't a spot on the page to come back to.
+  if (!inDialog(el)) remember(el);
   el.click();
 }
 
@@ -425,7 +433,8 @@ export function pageChanged(address: string) {
       clearInterval(settle);
       return;
     }
-    const target = remembered() ?? document.querySelector<HTMLElement>('main [data-controller-default]');
+    const target =
+      remembered() ?? targets().find((el) => el.closest('main') && el.matches('[data-controller-default]'));
     if (target) {
       clearInterval(settle);
       focus(target);
