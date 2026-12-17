@@ -37,12 +37,28 @@ export function href(path: string): string {
   return basePath + (path.startsWith('/') ? path : `/${path}`);
 }
 
+/** How many in-app pages lie behind the current one in the history. */
+function depth(): number {
+  const state: unknown = history.state;
+  return state && typeof state === 'object' && 'depth' in state ? Number(state.depth) || 0 : 0;
+}
+
 export function navigate(to: string, options: { replace?: boolean } = {}) {
   const url = href(to);
-  if (options.replace) history.replaceState({}, '', url);
-  else history.pushState({}, '', url);
+  if (options.replace) history.replaceState({ depth: depth() }, '', url);
+  else history.pushState({ depth: depth() + 1 }, '', url);
   router.sync();
   if (!options.replace) window.scrollTo(0, 0);
+}
+
+/** Goes to the previous page of the app, or to the library if there is none. */
+export function back() {
+  if (depth() > 0) history.back();
+  else if (router.path !== '/') {
+    // In place of this page, so that back from the library doesn't return here.
+    navigate('/', { replace: true });
+    window.scrollTo(0, 0);
+  }
 }
 
 window.addEventListener('popstate', () => router.sync());

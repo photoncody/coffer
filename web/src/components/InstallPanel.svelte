@@ -114,7 +114,7 @@
     {#if job.message}<p class="muted small">{job.message}</p>{/if}
   {:else if installed}
     <div class="row">
-      <button class="btn primary large" type="button" onclick={play} disabled={busy || syncing || installed.running || !installed.launch}>
+      <button class="btn primary large" type="button" data-controller-default onclick={play} disabled={busy || syncing || installed.running || !installed.launch}>
         {syncing ? 'Syncing saves…' : installed.running ? 'Running' : 'Play'}
       </button>
       <button class="btn" type="button" onclick={openFolder}>Open folder</button>
@@ -169,7 +169,7 @@
     {/if}
   {:else}
     <div class="row">
-      <button class="btn primary large" type="button" onclick={install} disabled={busy || !game.present}>Install</button>
+      <button class="btn primary large" type="button" data-controller-default onclick={install} disabled={busy || !game.present}>Install</button>
       <span class="muted">{formatBytes(game.size_bytes)} download</span>
     </div>
     {#if settings}

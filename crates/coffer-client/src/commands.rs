@@ -304,27 +304,6 @@ pub async fn open_url(state: State<'_, ClientState>, url: String) -> CommandResu
     open::that_detached(url.as_str()).map_err(|e| e.to_string())
 }
 
-/// Asks the user to confirm something, with a native Windows dialog.
-/// (`window.confirm` in the page does not wait for an answer in Tauri.)
-#[tauri::command]
-pub async fn confirm_dialog<R: Runtime>(
-    app: AppHandle<R>,
-    message: String,
-    confirm_label: String,
-) -> CommandResult<bool> {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
-            .message(message)
-            .title("Coffer")
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(confirm_label, "Cancel".to_string()))
-            .blocking_show()
-    })
-    .await
-    .map_err(|e| e.to_string())
-}
-
 /// Serves `cofferimg://localhost/cover/<id>` (shown to the page as
 /// `http://cofferimg.localhost/...` on Windows): game covers fetched with
 /// the device token, which an `<img>` tag could not send itself.

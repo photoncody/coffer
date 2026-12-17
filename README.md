@@ -4,7 +4,7 @@ A self-hosted game library and sync platform for your DRM-free games.
 
 Point Coffer at the folder where you keep your GOG (and similar) game archives. It serves them through a web UI where you can browse and download them, and through a Windows client that connects to your account. No subscription, no telemetry, no cloud.
 
-> **Status: early.** The server, web UI, single sign-on and Docker image work, and the Windows client installs, starts and uninstalls games, syncs their saves, manages mods and adds games to Steam. See the [roadmap](docs/10-roadmap.md).
+> **Status: early.** The server, web UI, single sign-on and Docker image work, and the Windows client installs, starts and uninstalls games, syncs their saves, manages mods, adds games to Steam and works with a game controller. See the [roadmap](docs/10-roadmap.md).
 
 ## Features
 
@@ -18,7 +18,7 @@ Point Coffer at the folder where you keep your GOG (and similar) game archives. 
 - **Separate users from day one.** Each user has their own devices, and (soon) their own saves. Admins can limit which games a user sees.
 - **Reverse-proxy friendly.** Works behind Nginx Proxy Manager, Traefik and others, on its own subdomain or a sub-path, or with no proxy at all.
 - **One small container.** A single ~35 MB image with an embedded database. Configured entirely with environment variables.
-- **Windows client** (Tauri) that pairs with your account through the browser, then installs games for you: resumable downloads, `.zip`/`.7z`/`.rar` unpacking, silent GOG (Inno Setup), NSIS and MSI installs, and one-click Play and Uninstall. Built so a Linux client can follow.
+- **Windows client** (Tauri) that pairs with your account through the browser, then installs games for you: resumable downloads, `.zip`/`.7z`/`.rar` unpacking, silent GOG (Inno Setup), NSIS and MSI installs, one-click Play and Uninstall, and navigation with a game controller. Built so a Linux client can follow.
 
 ## Quick start
 

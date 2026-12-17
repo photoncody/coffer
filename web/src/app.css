@@ -179,6 +179,24 @@ a:focus-visible {
   outline-offset: 1px;
 }
 
+/* With a controller (lib/controller.svelte.ts) the focus is the cursor. */
+html.controller {
+  scroll-padding: 84px 0 64px;
+}
+
+html.controller * {
+  cursor: none !important;
+}
+
+html.controller :focus {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+
+html.controller select:focus {
+  outline-offset: 1px;
+}
+
 label.field {
   display: flex;
   flex-direction: column;
@@ -287,4 +305,9 @@ th {
 
 .prose img {
   max-width: 100%;
+}
+
+/* A list open for choosing with up and down. */
+html.picking select:focus {
+  outline-color: var(--success);
 }

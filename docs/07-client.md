@@ -2,7 +2,7 @@
 
 The Coffer client is a desktop app for Windows. It shows the same library as the web UI, and installs, starts and removes games on your computer.
 
-> **Status:** installing, playing, uninstalling, save sync, mods and Steam shortcuts work; see the [Roadmap](10-roadmap.md).
+> **Status:** installing, playing, uninstalling, save sync, mods, Steam shortcuts and controller navigation work; see the [Roadmap](10-roadmap.md).
 
 ## Install the client
 
@@ -48,11 +48,32 @@ If the wrong program starts, or none was found, open **Launch options** on the g
 
 Some games start through a small launcher that exits right away; for those, the play time is not accurate yet.
 
+## Using a controller
+
+You can browse, install and play from the couch with a game controller: an Xbox controller, or any other that Windows recognises. Press any button to start; the selected item gets an outline and a strip of hints appears at the bottom.
+
+| Control | What it does |
+|---|---|
+| D-pad or left stick | Move to the nearest button, link or field in that direction. |
+| A | Press it. On a list (such as **Sort by**), choose with up and down, then press A again. |
+| B | Back: cancel a question, or go to the previous page. |
+| LB / RB | Previous / next section of the top bar (Library, Devices, …). |
+| Right stick | Scroll. |
+
+Coming back to the library puts you on the game you opened. Questions such as **Uninstall?**, **Close Steam?** or which saves to keep appear inside the Coffer window, with the safe answer selected; B picks it.
+
+Good to know:
+
+- Coffer only listens to the controller while its window is in front, so a game you started has the controller to itself.
+- Typing (searching, launch arguments) still needs a keyboard, and **Change…** under **Settings** opens Windows' own folder picker, which a controller can't work.
+- Moving the mouse or typing hands control back to the mouse and keyboard.
+- If buttons seem to act twice, Steam's desktop layout is probably also turning the controller into a mouse and keyboard: turn that off in Steam, or turn off **Use Coffer with a game controller** under **Settings**.
+
 ## Playing through Steam
 
 To use a Steam Controller, Steam Input or Big Picture with a Coffer game, add it to Steam: choose **Add to Steam** on the game's page, or **Add all installed games to Steam** under **Settings**. The game then appears in your Steam library with its cover.
 
-The Steam shortcut starts Coffer, not the game directly. Coffer shows a small window while it brings the saves up to date, starts the game and hides; when the game closes, it uploads the saves and exits. Saves sync exactly as with **Play**, and Steam counts the game as running the whole time, so Steam Input and the overlay work. If the saves changed in two places, the same question as with **Play** appears; with a controller, Steam Input's desktop layout works it like a mouse.
+The Steam shortcut starts Coffer, not the game directly. Coffer shows a small window while it brings the saves up to date, starts the game and hides; when the game closes, it uploads the saves and exits. Saves sync exactly as with **Play**, and Steam counts the game as running the whole time, so Steam Input and the overlay work. If the saves changed in two places, the same question as with **Play** appears, in its own small window; with a controller, Steam Input's desktop layout works it like a mouse.
 
 Good to know:
 

@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import { errorMessage } from '../lib/api';
   import { addToSteam, local, refreshSteam, type ClientSettings } from '../lib/client.svelte';
+  import { controllerEnabled, setControllerEnabled } from '../lib/controller.svelte';
   import { formatBytes } from '../lib/format';
   import { session } from '../lib/session.svelte';
 
@@ -43,6 +44,13 @@
     } finally {
       busy = false;
     }
+  }
+
+  let controllerOn = $state(controllerEnabled());
+
+  function toggleController(on: boolean) {
+    controllerOn = on;
+    setControllerEnabled(on);
   }
 
   async function choose() {
@@ -101,6 +109,17 @@
         </p>
       {/if}
     {/if}
+  </div>
+  <div class="card stack">
+    <h3>Controller</h3>
+    <label class="row">
+      <input type="checkbox" checked={controllerOn} onchange={(e) => toggleController(e.currentTarget.checked)} />
+      Use Coffer with a game controller
+    </label>
+    <p class="muted small">
+      D-pad or left stick: move · A: select · B: back · LB and RB: switch sections · right stick: scroll. Works with
+      Xbox controllers and most others, while the Coffer window is in front. Typing still needs a keyboard.
+    </p>
   </div>
   <div class="card stack">
     <h3>Server</h3>
