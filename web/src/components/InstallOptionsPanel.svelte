@@ -101,7 +101,7 @@
             {#if game.launch_override}
               <code>{game.launch_override.exe}</code>
               {#if game.launch_override.args}<code>{game.launch_override.args}</code>{/if}
-              {#if game.launch_override.working_dir}in <code>{game.launch_override.working_dir}</code>{/if}
+              {#if game.launch_override.working_dir === '.'}in the game's folder{:else if game.launch_override.working_dir}in <code>{game.launch_override.working_dir}</code>{/if}
             {:else}
               Detected by each PC
             {/if}
@@ -155,7 +155,7 @@
           </label>
           <label class="field">
             Working folder (optional)
-            <input type="text" bind:value={workingDir} placeholder="empty = the program's folder" />
+            <input type="text" bind:value={workingDir} placeholder="empty = the program's folder, . = the game's folder" />
           </label>
         </div>
       {/if}

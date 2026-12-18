@@ -46,7 +46,7 @@ When the client picks the wrong installer, or starts the wrong program, an admin
 | Installer: **Run this file** | Runs the file at this path inside the archive, e.g. `Game/install_game.exe`. The archive's single top folder may be included in the path or left out. If the file isn't there, the install stops with a message saying so. |
 | Installer type | Normally recognized from the file. Choose Inno Setup, NSIS or MSI to use Coffer's silent install for that kind, or **Other** to show the installer's window so the player follows it. |
 | Arguments | Replace Coffer's silent-install arguments. `{dir}` is replaced by the game's install folder, e.g. `/S /D={dir}`. For an `.msi`, Coffer still passes `/i "<package>"` first. |
-| Program that starts the game | A path inside the install folder, e.g. `bin/x64/game.exe`, with optional arguments and working folder. Leave it empty to let each PC detect the program. |
+| Program that starts the game | A path inside the install folder, e.g. `bin/x64/game.exe`, with optional arguments and working folder (empty runs it from its own folder, `.` from the game's folder). Leave it empty to let each PC detect the program. |
 
 Installer settings apply to the next install. The program applies to games already installed too: clients pick it up the next time the game's page is opened or the game is started.
 

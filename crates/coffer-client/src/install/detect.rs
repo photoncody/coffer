@@ -32,6 +32,8 @@ pub struct Installer {
     /// Arguments an admin set, replacing [`Installer::silent_args`];
     /// `{dir}` stands for the install folder.
     pub custom_args: Option<String>,
+    /// An admin asked for the installer's own window, whatever its kind.
+    pub interactive: bool,
 }
 
 /// How to run an installer.
@@ -45,19 +47,25 @@ pub struct InstallerCommand {
 
 impl Installer {
     pub fn new(path: PathBuf, kind: InstallerKind) -> Self {
-        Self { path, kind, custom_args: None }
+        Self { path, kind, custom_args: None, interactive: false }
     }
 
     /// The program and arguments that install into `target`.
     pub fn command(&self, target: &Path) -> InstallerCommand {
-        let interactive = self.kind == InstallerKind::Unknown;
+        let interactive = self.interactive || self.kind == InstallerKind::Unknown;
+        let msi = self.kind == InstallerKind::Msi;
+        let package = || format!("/i \"{}\"", self.path.display());
         let args = match &self.custom_args {
             Some(custom) => {
                 let custom = custom.replace("{dir}", &target.display().to_string());
-                if self.kind == InstallerKind::Msi {
-                    format!("/i \"{}\" {custom}", self.path.display())
+                if msi { format!("{} {custom}", package()) } else { custom }
+            }
+            // An MSI with its window still goes through msiexec.
+            None if interactive => {
+                if msi {
+                    package()
                 } else {
-                    custom
+                    String::new()
                 }
             }
             None => self.silent_args(target).unwrap_or_default(),
@@ -167,13 +175,14 @@ pub fn choose_installer(
         }
     };
     Ok(found.map(|mut installer| {
-        installer.kind = match over.kind {
-            InstallerType::Auto => installer.kind,
-            InstallerType::Inno => InstallerKind::Inno,
-            InstallerType::Nsis => InstallerKind::Nsis,
-            InstallerType::Msi => InstallerKind::Msi,
-            InstallerType::Interactive => InstallerKind::Unknown,
-        };
+        // Interactive keeps the kind: an MSI still needs msiexec.
+        match over.kind {
+            InstallerType::Auto => {}
+            InstallerType::Inno => installer.kind = InstallerKind::Inno,
+            InstallerType::Nsis => installer.kind = InstallerKind::Nsis,
+            InstallerType::Msi => installer.kind = InstallerKind::Msi,
+            InstallerType::Interactive => installer.interactive = true,
+        }
         installer.custom_args = over.args.clone().filter(|a| !a.trim().is_empty());
         installer
     }))
@@ -426,6 +435,16 @@ mod tests {
         let interactive = interactive.command(target);
         assert!(interactive.interactive);
         assert_eq!(interactive.args, "/lang=en");
+        // An MSI shown with its window still runs through msiexec.
+        let mut windowed = Installer::new("pkg/game.msi".into(), InstallerKind::Msi);
+        windowed.interactive = true;
+        let plain = windowed.command(target);
+        assert_eq!(
+            (plain.program, plain.args, plain.interactive),
+            ("msiexec.exe".into(), "/i \"pkg/game.msi\"".into(), true)
+        );
+        windowed.custom_args = Some("TRANSFORMS=en.mst".into());
+        assert_eq!(windowed.command(target).args, "/i \"pkg/game.msi\" TRANSFORMS=en.mst");
     }
 
     #[test]
@@ -465,7 +484,20 @@ mod tests {
         let typed =
             InstallerOverride { kind: InstallerType::Interactive, args: Some("/lang=en".into()), ..Default::default() };
         let found = choose_installer(dir.path(), GameKind::Unknown, &typed).unwrap().unwrap();
-        assert_eq!((found.kind, found.custom_args.as_deref()), (InstallerKind::Unknown, Some("/lang=en")));
+        assert_eq!(
+            (found.kind, found.interactive, found.custom_args.as_deref()),
+            (InstallerKind::Inno, true, Some("/lang=en"))
+        );
+        // An interactive MSI stays an MSI.
+        touch(&root.join("pkg/game.msi"), b"msi");
+        let msi = InstallerOverride {
+            mode: InstallerMode::File,
+            path: Some("pkg/game.msi".into()),
+            kind: InstallerType::Interactive,
+            args: None,
+        };
+        let found = choose_installer(dir.path(), GameKind::Unknown, &msi).unwrap().unwrap();
+        assert_eq!((found.kind, found.interactive), (InstallerKind::Msi, true));
     }
 
     #[test]

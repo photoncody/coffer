@@ -140,6 +140,20 @@ pub fn clean_relative_path(path: &str) -> Option<String> {
     is_safe_target_dir(path).then(|| path.to_string())
 }
 
+/// A launch working folder: empty means the program's own folder, `.`
+/// (or `./`, `/`) the game's folder, as in GOG's `workingDir`.
+fn clean_working_dir(dir: &str) -> Option<String> {
+    let typed = dir.trim();
+    if typed.is_empty() {
+        return Some(String::new());
+    }
+    let typed = typed.replace('\\', "/");
+    if typed.trim_matches('/') == "." {
+        return Some(".".into());
+    }
+    clean_relative_path(&typed).map(|dir| if dir.is_empty() { ".".into() } else { dir })
+}
+
 impl LaunchSpec {
     /// Trims and checks what a person typed: the program and working
     /// folder must stay inside the install folder.
@@ -147,8 +161,8 @@ impl LaunchSpec {
         let exe = clean_relative_path(&self.exe)
             .filter(|p| !p.is_empty())
             .ok_or("the program must be a path inside the game's folder, e.g. bin/game.exe")?;
-        let working_dir = clean_relative_path(&self.working_dir)
-            .ok_or("the working folder must be inside the game's folder, e.g. bin")?;
+        let working_dir = clean_working_dir(&self.working_dir)
+            .ok_or("the working folder must be inside the game's folder, e.g. bin, or . for the game's folder")?;
         Ok(LaunchSpec { exe, args: clean_args(&self.args)?, working_dir })
     }
 }
@@ -409,6 +423,15 @@ mod mod_tests {
         assert!(newline.cleaned().is_err());
         let long = LaunchSpec { exe: "a.exe".into(), args: "x".repeat(MAX_ARGS_LEN + 1), working_dir: String::new() };
         assert!(long.cleaned().is_err());
+
+        // Working folder: empty is the program's folder, "." the game's.
+        let dir =
+            |d: &str| LaunchSpec { exe: "bin/a.exe".into(), working_dir: d.into(), ..Default::default() }.cleaned();
+        for (typed, kept) in [("", ""), ("  ", ""), (".", "."), ("./", "."), ("/", "."), (".\\", "."), ("./bin", "bin")]
+        {
+            assert_eq!(dir(typed).unwrap().working_dir, kept, "{typed:?}");
+        }
+        assert!(dir("..").is_err() && dir("bin/..").is_err());
     }
 
     #[test]

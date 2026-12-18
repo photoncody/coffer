@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { ask, errorMessage } from '../lib/api';
   import {
     addToSteam,
@@ -56,13 +56,19 @@
 
   onMount(async () => {
     settings = await invoke<ClientSettings>('client_settings').catch(() => null);
-    // Pick up launch choices made on the server or another PC. Offline,
-    // the ones last heard of stay.
-    if (local.installed[game.id]) {
-      await invoke('refresh_game_launch', { gameId: game.id })
-        .then(refreshInstalled)
-        .catch(() => {});
-    }
+  });
+
+  // Pick up launch choices made on the server or another PC, and again
+  // when an admin changes the library's choice on this page. Offline,
+  // the ones last heard of stay.
+  $effect(() => {
+    const gameId = game.id;
+    JSON.stringify(game.launch_override);
+    // Untracked: refreshing changes the record, which must not re-run this.
+    if (!untrack(() => local.installed[gameId])) return;
+    invoke('refresh_game_launch', { gameId })
+      .then(refreshInstalled)
+      .catch(() => {});
   });
 
   // When no program was found, open the launch options straight away.
