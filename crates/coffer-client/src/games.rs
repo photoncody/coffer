@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use coffer_core::api::GameDetail;
+use coffer_core::api::{GameDetail, ModInfo, clean_relative_path};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tokio::sync::mpsc;
@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use crate::commands::ClientState;
 use crate::install::detect::{self, LaunchTarget};
 use crate::install::{self, InstallJob, Phase};
-use crate::installed::{InstalledGame, InstalledStore};
+use crate::installed::{InstalledGame, InstalledStore, LaunchSource};
 use crate::platform;
 
 type CommandResult<T> = Result<T, String>;
@@ -308,7 +308,16 @@ pub struct InstalledView {
     title: String,
     version: Option<String>,
     install_dir: PathBuf,
+    /// The program that starts the game.
     launch: Option<LaunchTarget>,
+    /// Who chose it: `user`, `mod`, `admin` or `detected`.
+    launch_source: Option<LaunchSource>,
+    /// With a `mod` source: the mod's name.
+    launch_mod: Option<String>,
+    /// Earlier choices passed over because their program is missing.
+    launch_skipped: Vec<String>,
+    /// The user's own choice, if they made one.
+    user_launch: Option<LaunchTarget>,
     size_bytes: u64,
     installed_at: i64,
     last_played_at: Option<i64>,
@@ -336,13 +345,21 @@ pub async fn installed_games(state: State<'_, ClientState>) -> CommandResult<Vec
     let games: Vec<InstalledGame> = state.games.installed.read(|all| all.for_server(&server).cloned().collect()).await;
     Ok(games
         .into_iter()
-        .map(|g| InstalledView {
+        .map(|g| {
+            let effective = g.effective_launch();
+            (g, effective)
+        })
+        .map(|(g, effective)| InstalledView {
             running: state.games.busy.is_busy(&server, g.game_id),
             game_id: g.game_id,
             title: g.title,
             version: g.version,
             install_dir: g.install_dir,
-            launch: g.launch,
+            launch_source: effective.as_ref().map(|e| e.source),
+            launch_mod: effective.as_ref().and_then(|e| e.mod_name.clone()),
+            launch_skipped: effective.as_ref().map(|e| e.skipped.clone()).unwrap_or_default(),
+            launch: effective.map(|e| e.target),
+            user_launch: g.user_launch,
             size_bytes: g.size_bytes,
             installed_at: g.installed_at,
             last_played_at: g.last_played_at,
@@ -383,7 +400,7 @@ fn inside(install_dir: &Path, rel: &str) -> CommandResult<PathBuf> {
 /// The program that starts a game, its arguments and working folder, if
 /// it is set and still there.
 pub(crate) fn game_program(game: &InstalledGame) -> CommandResult<(PathBuf, String, PathBuf)> {
-    let launch = game.launch.clone().ok_or("Choose which program starts this game first.")?;
+    let launch = game.effective_launch().ok_or("Choose which program starts this game first.")?.target;
     let exe = inside(&game.install_dir, &launch.exe)?;
     if !exe.is_file() {
         return Err(format!("{} is missing. Reinstall the game or choose another program.", exe.display()));
@@ -415,6 +432,10 @@ pub(crate) async fn start_game<R: Runtime>(
     game: &InstalledGame,
 ) -> CommandResult<Option<Started>> {
     let game_id = game.game_id;
+    // Pick up launch choices made since, on the server or another PC.
+    // Offline, the ones last heard of are used.
+    let _ = refresh_launch(state, game_id, Some(Duration::from_secs(5))).await;
+    let game = &state.games.installed.get(server, game_id).await.unwrap_or_else(|| game.clone());
     let (exe, args, working_dir) = game_program(game)?;
     if !state.games.busy.claim(server, game_id) {
         return Err("The game is already running, or its saves are being synced.".into());
@@ -517,6 +538,91 @@ pub async fn game_executables(state: State<'_, ClientState>, game_id: i64) -> Co
     tokio::task::spawn_blocking(move || detect::executable_candidates(&dir, &title)).await.map_err(|e| e.to_string())
 }
 
+/// Sends a request to the server for this PC's user and returns the
+/// response, failing on an error status.
+async fn server_request(
+    state: &ClientState,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&LaunchTarget>,
+    timeout: Option<Duration>,
+) -> CommandResult<reqwest::Response> {
+    let (server, token) = state.connection().await.ok_or("This computer is not connected to a server.")?;
+    let mut request = state.http.request(method, format!("{server}/api/v1{path}")).bearer_auth(&token);
+    if let Some(body) = body {
+        request = request.json(body);
+    }
+    if let Some(timeout) = timeout {
+        request = request.timeout(timeout);
+    }
+    let response = request.send().await.map_err(|e| format!("Cannot reach {server}: {e}"))?;
+    if response.status().is_success() {
+        return Ok(response);
+    }
+    let status = response.status();
+    let message = response
+        .json::<serde_json::Value>()
+        .await
+        .ok()
+        .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(String::from))
+        .unwrap_or_else(|| status.to_string());
+    Err(format!("The server refused: {message}"))
+}
+
+/// Stores what the server says about how to start the game: the admin's
+/// program, the user's own, and those the installed mods bring.
+async fn store_launch(
+    state: &ClientState,
+    server: &str,
+    game_id: i64,
+    detail: &GameDetail,
+    mods: Option<&[ModInfo]>,
+) -> CommandResult<()> {
+    state
+        .games
+        .installed
+        .update(|installed| {
+            let Some(record) = installed.get_mut(server, game_id) else { return };
+            record.admin_launch = detail.launch_override.clone();
+            record.user_launch = detail.my_launch.clone();
+            if let Some(mods) = mods {
+                for m in &mut record.mods {
+                    // A mod gone from the server keeps what it had.
+                    if let Some(info) = mods.iter().find(|i| i.id == m.mod_id) {
+                        m.launch = info.launch.clone();
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Asks the server how the game should start now and remembers it, so
+/// the choices also work offline.
+async fn refresh_launch(state: &ClientState, game_id: i64, timeout: Option<Duration>) -> CommandResult<()> {
+    let server = state.connection().await.ok_or("This computer is not connected to a server.")?.0;
+    let detail: GameDetail = server_request(state, reqwest::Method::GET, &format!("/games/{game_id}"), None, timeout)
+        .await?
+        .json()
+        .await
+        .map_err(|e| format!("Unexpected answer from the server: {e}"))?;
+    let mods: Option<Vec<ModInfo>> =
+        match server_request(state, reqwest::Method::GET, &format!("/games/{game_id}/mods"), None, timeout).await {
+            Ok(response) => response.json().await.ok(),
+            Err(_) => None,
+        };
+    store_launch(state, &server, game_id, &detail, mods.as_deref()).await
+}
+
+/// Fetches the launch choices for an installed game from the server.
+#[tauri::command]
+pub async fn refresh_game_launch(state: State<'_, ClientState>, game_id: i64) -> CommandResult<()> {
+    installed_game(&state, game_id).await?;
+    refresh_launch(&state, game_id, Some(Duration::from_secs(10))).await
+}
+
+/// The user's own choice of program, kept on the server for every PC.
 #[tauri::command]
 pub async fn set_game_launch(
     state: State<'_, ClientState>,
@@ -525,26 +631,80 @@ pub async fn set_game_launch(
     args: String,
 ) -> CommandResult<()> {
     let (server, game) = installed_game(&state, game_id).await?;
+    let exe =
+        clean_relative_path(&exe).filter(|e| !e.is_empty()).ok_or("That program is not inside the game's folder.")?;
     if !inside(&game.install_dir, &exe)?.is_file() {
         return Err("That program does not exist in the game's folder.".into());
     }
+    // Choosing the program that already starts the game keeps its folder.
+    let working_dir = game
+        .effective_launch()
+        .map(|e| e.target)
+        .filter(|prev| prev.exe == exe)
+        .map(|prev| prev.working_dir)
+        .unwrap_or_default();
+    let spec = LaunchTarget { exe, args: args.trim().to_string(), working_dir };
+    let detail: GameDetail =
+        server_request(&state, reqwest::Method::PUT, &format!("/games/{game_id}/launch"), Some(&spec), None)
+            .await?
+            .json()
+            .await
+            .map_err(|e| format!("Unexpected answer from the server: {e}"))?;
+    store_launch(&state, &server, game_id, &detail, None).await
+}
+
+/// Forgets the user's own choice: the game starts with a mod's, the
+/// admin's or the detected program again.
+#[tauri::command]
+pub async fn reset_game_launch(state: State<'_, ClientState>, game_id: i64) -> CommandResult<()> {
+    let (server, _) = installed_game(&state, game_id).await?;
+    server_request(&state, reqwest::Method::DELETE, &format!("/games/{game_id}/launch"), None, None).await?;
     state
         .games
         .installed
         .update(|installed| {
-            let record = installed.get_mut(&server, game_id).ok_or("This game is not installed.")?;
-            let working_dir = record
-                .launch
-                .as_ref()
-                .filter(|prev| prev.exe == exe)
-                .map(|prev| prev.working_dir.clone())
-                .unwrap_or_default();
-            record.launch = Some(LaunchTarget { exe, args: args.trim().to_string(), working_dir });
-            Ok::<(), &str>(())
+            if let Some(record) = installed.get_mut(&server, game_id) {
+                record.user_launch = None;
+            }
         })
         .await
-        .map_err(|e| format!("{e:#}"))?
-        .map_err(String::from)
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Lets the user pick any program in the game's folder. Returns its path
+/// relative to the folder, or `None` when they cancelled.
+#[tauri::command]
+pub async fn browse_game_executable<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, ClientState>,
+    game_id: i64,
+) -> CommandResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let (_, game) = installed_game(&state, game_id).await?;
+    let dir = game.install_dir.clone();
+    let start = dir.clone();
+    let picked = tokio::task::spawn_blocking(move || {
+        let dialog = app.dialog().file().set_title("Program that starts the game").set_directory(start);
+        let dialog = if cfg!(windows) { dialog.add_filter("Programs", &["exe", "bat", "cmd"]) } else { dialog };
+        dialog.blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(picked) = picked else { return Ok(None) };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    relative_to(&dir, &path).map(Some)
+}
+
+/// `path` relative to the game folder `dir`, with forward slashes.
+fn relative_to(dir: &Path, path: &Path) -> CommandResult<String> {
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let rel = canonical(path)
+        .strip_prefix(canonical(dir))
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
+        .map_err(|_| "Choose a program inside the game's folder.".to_string())?;
+    clean_relative_path(&rel)
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| "Choose a program inside the game's folder.".into())
 }
 
 #[tauri::command]
@@ -600,6 +760,18 @@ pub async fn choose_install_dir<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browsed_programs_must_be_in_the_game_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Game");
+        std::fs::create_dir_all(game.join("bin")).unwrap();
+        std::fs::write(game.join("bin/loader.exe"), b"MZ").unwrap();
+        std::fs::write(dir.path().join("other.exe"), b"MZ").unwrap();
+        assert_eq!(relative_to(&game, &game.join("bin/loader.exe")).unwrap(), "bin/loader.exe");
+        assert!(relative_to(&game, &dir.path().join("other.exe")).is_err());
+        assert!(relative_to(&game, &game.join("bin/../../other.exe")).is_err());
+    }
 
     #[test]
     fn busy_across_processes() {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Cover from '../components/Cover.svelte';
+  import InstallOptionsPanel from '../components/InstallOptionsPanel.svelte';
   import InstallPanel from '../components/InstallPanel.svelte';
   import ModsPanel from '../components/ModsPanel.svelte';
   import SavesPanel from '../components/SavesPanel.svelte';
@@ -129,6 +130,10 @@
       <SavesPanel {game} />
 
       <ModsPanel {game} />
+
+      {#if session.me?.is_admin}
+        <InstallOptionsPanel {game} onsaved={(saved) => (game = saved)} />
+      {/if}
 
       {#if session.me?.is_admin}
         <div class="card stack">

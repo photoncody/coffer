@@ -39,8 +39,30 @@
   let exe = $state('');
   let args = $state('');
 
+  const sourceLabel = $derived.by(() => {
+    switch (installed?.launch_source) {
+      case 'user':
+        return 'your choice';
+      case 'mod':
+        return `from the mod ${installed.launch_mod ?? ''}`.trim();
+      case 'admin':
+        return 'set by the library';
+      case 'detected':
+        return 'found automatically';
+      default:
+        return '';
+    }
+  });
+
   onMount(async () => {
     settings = await invoke<ClientSettings>('client_settings').catch(() => null);
+    // Pick up launch choices made on the server or another PC. Offline,
+    // the ones last heard of stay.
+    if (local.installed[game.id]) {
+      await invoke('refresh_game_launch', { gameId: game.id })
+        .then(refreshInstalled)
+        .catch(() => {});
+    }
   });
 
   // When no program was found, open the launch options straight away.
@@ -83,17 +105,34 @@
 
   async function openLaunch() {
     showLaunch = true;
-    exe = installed?.launch?.exe ?? '';
-    args = installed?.launch?.args ?? '';
+    const current = installed?.user_launch ?? installed?.launch;
+    exe = current?.exe ?? '';
+    args = current?.args ?? '';
     candidates = await invoke<string[]>('game_executables', { gameId: game.id }).catch(() => []);
     if (!exe && candidates.length) exe = candidates[0]!;
   }
+
+  /** Any program in the game's folder, such as a mod's loader the list leaves out. */
+  const browse = () => run(async () => {
+    const picked = await invoke<string | null>('browse_game_executable', { gameId: game.id });
+    if (picked) exe = picked;
+  });
 
   const saveLaunch = () => run(async () => {
     await invoke('set_game_launch', { gameId: game.id, exe, args });
     await refreshInstalled();
     showLaunch = false;
   });
+
+  async function resetLaunch() {
+    if (!(await ask('Forget your choice? The game starts the way the library or its mods set up again, on every PC.', 'Reset')))
+      return;
+    run(async () => {
+      await invoke('reset_game_launch', { gameId: game.id });
+      await refreshInstalled();
+      showLaunch = false;
+    });
+  }
 </script>
 
 <div class="panel stack">
@@ -145,27 +184,45 @@
     {/if}
     {#if !installed.launch}
       <div class="alert small">Coffer couldn't tell which program starts this game. Choose it below.</div>
+    {:else if installed.launch_skipped.length}
+      <div class="alert small">
+        {installed.launch_skipped.join(', ')} {installed.launch_skipped.length === 1 ? 'is' : 'are'} missing, so the
+        game starts with <code>{installed.launch.exe}</code> instead.
+      </div>
     {/if}
     {#if showLaunch}
       <div class="launch stack">
-        <label class="field">
-          Program that starts the game
-          <select bind:value={exe}>
-            {#each candidates as c (c)}<option value={c}>{c}</option>{/each}
-            {#if exe && !candidates.includes(exe)}<option value={exe}>{exe}</option>{/if}
-          </select>
-        </label>
+        <div class="row pick">
+          <label class="field grow">
+            Program that starts the game
+            <select bind:value={exe}>
+              {#each candidates as c (c)}<option value={c}>{c}</option>{/each}
+              {#if exe && !candidates.includes(exe)}<option value={exe}>{exe}</option>{/if}
+            </select>
+          </label>
+          <button class="btn" type="button" onclick={browse} disabled={busy} title="Choose any program in the game's folder">Browse…</button>
+        </div>
         <label class="field">
           Arguments (optional)
-          <input type="text" bind:value={args} placeholder="-windowed" />
+          <input type="text" bind:value={args} placeholder="-windowed" maxlength="1000" />
         </label>
+        <p class="muted small">Your choice is saved on the server, so it is used on every PC you play on.</p>
         <div class="row">
           <button class="btn" type="button" onclick={saveLaunch} disabled={busy || !exe}>Save</button>
+          {#if installed.user_launch}
+            <button class="btn" type="button" onclick={resetLaunch} disabled={busy}>Reset to default</button>
+          {/if}
           {#if installed.launch}<button class="btn" type="button" onclick={() => (showLaunch = false)}>Close</button>{/if}
         </div>
       </div>
     {:else}
-      <button class="link small" type="button" onclick={openLaunch}>Launch options</button>
+      <p class="muted small">
+        {#if installed.launch}
+          Starts with <code>{installed.launch.exe}</code>{#if installed.launch.args}&nbsp;<code>{installed.launch.args}</code>{/if}
+          ({sourceLabel}) ·
+        {/if}
+        <button class="link small" type="button" onclick={openLaunch}>Launch options</button>
+      </p>
     {/if}
   {:else}
     <div class="row">
@@ -223,6 +280,15 @@
     50% {
       opacity: 1;
     }
+  }
+
+  .pick {
+    align-items: flex-end;
+  }
+
+  .grow {
+    flex: 1;
+    min-width: 0;
   }
 
   .launch {

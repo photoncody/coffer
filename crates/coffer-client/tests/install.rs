@@ -8,8 +8,8 @@ use std::sync::atomic::AtomicBool;
 
 use coffer_client_lib::install::download::Download;
 use coffer_client_lib::install::{InstallJob, Phase, Report};
-use coffer_client_lib::installed::MARKER_FILE;
-use coffer_core::api::{GameDetail, PairPollResponse, PairStartResponse};
+use coffer_client_lib::installed::{LaunchSource, MARKER_FILE};
+use coffer_core::api::{GameDetail, InstallerMode, InstallerOverride, LaunchSpec, PairPollResponse, PairStartResponse};
 
 struct Server {
     url: String,
@@ -160,6 +160,48 @@ async fn installs_a_portable_game() {
         *phases.lock().unwrap(),
         vec![Phase::Downloading, Phase::Extracting, Phase::Installing, Phase::Finishing]
     );
+}
+
+fn job(server: &Server, game: GameDetail, root: &std::path::Path) -> InstallJob {
+    InstallJob {
+        http: reqwest::Client::new(),
+        server_url: server.url.clone(),
+        token: server.token.clone(),
+        game,
+        install_root: root.to_path_buf(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        report: Arc::new(|_, _, _, _| {}),
+    }
+}
+
+#[tokio::test]
+async fn keeps_the_admins_and_users_launch_choices() {
+    let server = server().await;
+    let mut game = game(&server).await;
+    assert!(game.installer.is_default() && game.launch_override.is_none() && game.my_launch.is_none());
+    let spec = |exe: &str| LaunchSpec { exe: exe.into(), args: String::new(), working_dir: String::new() };
+    game.launch_override = Some(spec("data/level.pak"));
+    game.my_launch = Some(spec("missing_loader.exe"));
+    let root = tempfile::tempdir().unwrap();
+    let record = job(&server, game, root.path()).run().await.unwrap();
+    assert_eq!(record.launch.as_ref().unwrap().exe, "TinyGame.exe");
+    assert_eq!(record.admin_launch, Some(spec("data/level.pak")));
+    assert_eq!(record.user_launch, Some(spec("missing_loader.exe")));
+    // The user's program isn't there, so the admin's is used.
+    let effective = record.effective_launch().unwrap();
+    assert_eq!((effective.source, effective.target.exe.as_str()), (LaunchSource::Admin, "data/level.pak"));
+}
+
+#[tokio::test]
+async fn an_installer_the_archive_lacks_fails_clearly() {
+    let server = server().await;
+    let mut game = game(&server).await;
+    game.installer =
+        InstallerOverride { mode: InstallerMode::File, path: Some("Tiny Game/setup.exe".into()), ..Default::default() };
+    let root = tempfile::tempdir().unwrap();
+    let err = job(&server, game, root.path()).run().await.unwrap_err();
+    assert!(err.to_string().contains("Tiny Game/setup.exe, is not in the archive"), "{err}");
+    assert!(!root.path().join("Tiny Game").join("TinyGame.exe").exists());
 }
 
 #[tokio::test]

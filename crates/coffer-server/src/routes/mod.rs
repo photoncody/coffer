@@ -31,6 +31,7 @@ pub fn router(state: AppState) -> Router {
         .route("/games/{id}", get(games::detail))
         .route("/games/{id}/cover", get(games::cover))
         .route("/games/{id}/download", get(games::download))
+        .route("/games/{id}/launch", axum::routing::put(games::set_my_launch).delete(games::reset_my_launch))
         .route("/games/{id}/saves/config", get(saves::config))
         .route("/games/{id}/saves", get(saves::list).post(saves::upload).layer(DefaultBodyLimit::disable()))
         .route("/games/{id}/saves/{snapshot}", get(saves::download).delete(saves::delete))
@@ -53,6 +54,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/metadata/search", get(admin::igdb_search))
         .route("/admin/games/{id}/metadata", post(admin::set_metadata))
         .route("/admin/games/{id}/saves", axum::routing::put(saves::admin_set))
+        .route("/admin/games/{id}/install-options", axum::routing::put(games::set_install_options))
         .route("/admin/games/{id}/mods", post(mods::create))
         .route("/admin/games/{id}/mods/{mod_id}", axum::routing::put(mods::update).delete(mods::delete))
         .route(

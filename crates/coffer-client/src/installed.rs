@@ -22,8 +22,16 @@ pub struct InstalledGame {
     pub version: Option<String>,
     pub file_name: String,
     pub install_dir: PathBuf,
-    /// `None` when no executable could be found; the user picks one.
+    /// The program Coffer detected at install time (or, before launch
+    /// choices were kept on the server, one the user picked on this PC).
+    /// `None` when none could be found.
     pub launch: Option<LaunchTarget>,
+    /// The program an admin set for the game, as last heard from the server.
+    #[serde(default)]
+    pub admin_launch: Option<LaunchTarget>,
+    /// The program the user chose, as last heard from the server.
+    #[serde(default)]
+    pub user_launch: Option<LaunchTarget>,
     /// The game's own uninstaller (relative to the install folder).
     pub uninstaller: Option<(String, InstallerKind)>,
     pub installed_at: i64,
@@ -36,6 +44,76 @@ pub struct InstalledGame {
     pub save_sync: crate::saves::sync::SyncState,
     #[serde(default)]
     pub mods: Vec<crate::mods::InstalledMod>,
+}
+
+/// Who chose the program that starts a game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchSource {
+    User,
+    Mod,
+    Admin,
+    Detected,
+}
+
+/// The program that starts a game, and why it is that one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EffectiveLaunch {
+    pub target: LaunchTarget,
+    pub source: LaunchSource,
+    /// With [`LaunchSource::Mod`]: the mod's name.
+    pub mod_name: Option<String>,
+    /// Choices that come first but whose program is missing, so they were
+    /// passed over, e.g. "your choice, bin/loader.exe".
+    pub skipped: Vec<String>,
+}
+
+impl InstalledGame {
+    /// Every program that could start the game, first choice first: the
+    /// user's own, then one a mod brings (the most recently installed
+    /// first), then the admin's, then the detected one.
+    fn launch_choices(&self) -> Vec<(LaunchSource, Option<&str>, &LaunchTarget)> {
+        let mut choices: Vec<(LaunchSource, Option<&str>, &LaunchTarget)> = Vec::new();
+        if let Some(l) = &self.user_launch {
+            choices.push((LaunchSource::User, None, l));
+        }
+        let mut mods: Vec<_> = self.mods.iter().filter(|m| m.launch.is_some()).collect();
+        mods.sort_by_key(|m| std::cmp::Reverse(m.installed_at));
+        for m in mods {
+            choices.push((LaunchSource::Mod, Some(m.name.as_str()), m.launch.as_ref().expect("filtered")));
+        }
+        if let Some(l) = &self.admin_launch {
+            choices.push((LaunchSource::Admin, None, l));
+        }
+        if let Some(l) = &self.launch {
+            choices.push((LaunchSource::Detected, None, l));
+        }
+        choices
+    }
+
+    /// The first choice whose program is there. When none is, the first
+    /// choice, so the error names it.
+    pub fn effective_launch(&self) -> Option<EffectiveLaunch> {
+        let choices = self.launch_choices();
+        let exists = |l: &LaunchTarget| {
+            let rel = Path::new(&l.exe);
+            !l.exe.is_empty()
+                && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                && self.install_dir.join(rel).is_file()
+        };
+        let index = choices.iter().position(|(_, _, l)| exists(l)).unwrap_or(0);
+        let (source, mod_name, target) = *choices.get(index)?;
+        let skipped = choices[..index]
+            .iter()
+            .map(|(source, mod_name, l)| match source {
+                LaunchSource::User => format!("your choice, {}", l.exe),
+                LaunchSource::Mod => format!("{} from the mod {}", l.exe, mod_name.unwrap_or("?")),
+                LaunchSource::Admin => format!("the library's choice, {}", l.exe),
+                LaunchSource::Detected => l.exe.clone(),
+            })
+            .collect();
+        Some(EffectiveLaunch { target: target.clone(), source, mod_name: mod_name.map(String::from), skipped })
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -204,6 +282,8 @@ mod tests {
             file_name: "t.zip".into(),
             install_dir: format!("D:/Games/{server}{id}").into(),
             launch: None,
+            admin_launch: None,
+            user_launch: None,
             uninstaller: None,
             installed_at: 0,
             size_bytes: 0,
@@ -212,6 +292,88 @@ mod tests {
             save_sync: Default::default(),
             mods: Vec::new(),
         }
+    }
+
+    fn target(exe: &str) -> LaunchTarget {
+        LaunchTarget { exe: exe.into(), args: String::new(), working_dir: String::new() }
+    }
+
+    fn with_mod(name: &str, installed_at: i64, exe: Option<&str>) -> crate::mods::InstalledMod {
+        crate::mods::InstalledMod {
+            mod_id: installed_at,
+            revision: 1,
+            name: name.into(),
+            version: None,
+            installed_at,
+            files: Vec::new(),
+            launch: exe.map(target),
+        }
+    }
+
+    #[test]
+    fn launch_choices_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        for exe in ["game.exe", "admin.exe", "old_loader.exe", "new_loader.exe", "mine.exe"] {
+            std::fs::write(dir.path().join(exe), b"MZ").unwrap();
+        }
+        let mut g = game("s", 1);
+        g.install_dir = dir.path().to_path_buf();
+        assert_eq!(g.effective_launch(), None);
+
+        g.launch = Some(target("game.exe"));
+        assert_eq!(g.effective_launch().unwrap().source, LaunchSource::Detected);
+
+        g.admin_launch = Some(target("admin.exe"));
+        let e = g.effective_launch().unwrap();
+        assert_eq!((e.source, e.target.exe.as_str()), (LaunchSource::Admin, "admin.exe"));
+
+        // The most recently installed mod with a launcher wins over the admin.
+        g.mods = vec![
+            with_mod("Old", 1, Some("old_loader.exe")),
+            with_mod("Textures", 3, None),
+            with_mod("New", 2, Some("new_loader.exe")),
+        ];
+        let e = g.effective_launch().unwrap();
+        assert_eq!(
+            (e.source, e.mod_name.as_deref(), e.target.exe.as_str()),
+            (LaunchSource::Mod, Some("New"), "new_loader.exe")
+        );
+
+        g.user_launch = Some(target("mine.exe"));
+        let e = g.effective_launch().unwrap();
+        assert_eq!((e.source, e.target.exe.as_str()), (LaunchSource::User, "mine.exe"));
+        assert!(e.skipped.is_empty());
+
+        // Missing programs are passed over, and said so.
+        std::fs::remove_file(dir.path().join("mine.exe")).unwrap();
+        std::fs::remove_file(dir.path().join("new_loader.exe")).unwrap();
+        let e = g.effective_launch().unwrap();
+        assert_eq!((e.mod_name.as_deref(), e.target.exe.as_str()), (Some("Old"), "old_loader.exe"));
+        assert_eq!(e.skipped, vec!["your choice, mine.exe", "new_loader.exe from the mod New"]);
+
+        // When nothing is there, the first choice, so the error names it.
+        g.mods.clear();
+        g.admin_launch = None;
+        std::fs::remove_file(dir.path().join("game.exe")).unwrap();
+        let e = g.effective_launch().unwrap();
+        assert_eq!((e.source, e.target.exe.as_str()), (LaunchSource::User, "mine.exe"));
+
+        // A path that leaves the folder never counts as there.
+        g.user_launch = Some(target("../game.exe"));
+        g.launch = Some(target("admin.exe"));
+        assert_eq!(g.effective_launch().unwrap().source, LaunchSource::Detected);
+    }
+
+    #[test]
+    fn old_records_load() {
+        // Written before launch choices came from the server.
+        let json = r#"{"games":{"s#1":{"game_id":1,"server_url":"s","title":"T","version":null,"file_name":"t.zip",
+            "install_dir":"D:/G","launch":{"exe":"g.exe","args":"","working_dir":""},"uninstaller":null,
+            "installed_at":0,"size_bytes":0,"mods":[{"mod_id":1,"revision":1,"name":"M","version":null,
+            "installed_at":0,"files":[]}]}}}"#;
+        let games: InstalledGames = serde_json::from_str(json).unwrap();
+        let g = games.get("s", 1).unwrap();
+        assert!(g.admin_launch.is_none() && g.user_launch.is_none() && g.mods[0].launch.is_none());
     }
 
     #[test]

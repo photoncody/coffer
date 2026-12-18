@@ -1,18 +1,21 @@
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderValue, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use coffer_core::api::{GameDetail, GameSummary};
+use coffer_core::api::{
+    GameDetail, GameSummary, InstallOptions, InstallerMode, InstallerOverride, InstallerType, LaunchSpec,
+};
 use coffer_core::filename::{ArchiveFormat, GameKind};
 use serde::Deserialize;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-use crate::auth::CurrentUser;
+use crate::auth::{AdminUser, CurrentUser};
 use crate::error::{AppError, AppResult};
 use crate::library::resolve_in_library;
 use crate::state::AppState;
+use crate::util::now;
 
 #[derive(sqlx::FromRow)]
 pub struct GameRow {
@@ -44,12 +47,57 @@ pub struct GameRow {
     pub metadata_updated_at: Option<i64>,
     pub save_manifest_name: Option<String>,
     pub save_custom_paths: String,
+    pub installer_mode: String,
+    pub installer_path: Option<String>,
+    pub installer_type: String,
+    pub installer_args: Option<String>,
+    pub launch_exe: Option<String>,
+    pub launch_args: String,
+    pub launch_working_dir: String,
 }
 
 pub const GAME_COLUMNS: &str = "g.id, g.path, g.file_name, g.format, g.title, g.search_title, g.version, g.release_year, g.kind, \
     g.early_access, g.no_cache, g.size_bytes, g.present, g.added_at, g.metadata_status, g.metadata_locked, \
     g.igdb_id, g.meta_name, g.description, g.first_release_date, g.genres, g.developers, g.publishers, \
-    g.igdb_url, g.cover_file, g.metadata_updated_at, g.save_manifest_name, g.save_custom_paths";
+    g.igdb_url, g.cover_file, g.metadata_updated_at, g.save_manifest_name, g.save_custom_paths, \
+    g.installer_mode, g.installer_path, g.installer_type, g.installer_args, g.launch_exe, g.launch_args, \
+    g.launch_working_dir";
+
+fn installer_mode(s: &str) -> InstallerMode {
+    match s {
+        "portable" => InstallerMode::Portable,
+        "file" => InstallerMode::File,
+        _ => InstallerMode::Auto,
+    }
+}
+
+fn installer_mode_str(m: InstallerMode) -> &'static str {
+    match m {
+        InstallerMode::Auto => "auto",
+        InstallerMode::Portable => "portable",
+        InstallerMode::File => "file",
+    }
+}
+
+fn installer_type(s: &str) -> InstallerType {
+    match s {
+        "inno" => InstallerType::Inno,
+        "nsis" => InstallerType::Nsis,
+        "msi" => InstallerType::Msi,
+        "interactive" => InstallerType::Interactive,
+        _ => InstallerType::Auto,
+    }
+}
+
+fn installer_type_str(t: InstallerType) -> &'static str {
+    match t {
+        InstallerType::Auto => "auto",
+        InstallerType::Inno => "inno",
+        InstallerType::Nsis => "nsis",
+        InstallerType::Msi => "msi",
+        InstallerType::Interactive => "interactive",
+    }
+}
 
 /// SQL condition for "the user may see game `g`". Bind `sees_all` then the user id.
 pub const VISIBLE: &str = "(? OR EXISTS (SELECT 1 FROM user_game_access a WHERE a.user_id = ? AND a.game_id = g.id))";
@@ -89,6 +137,18 @@ impl GameRow {
             igdb_url: self.igdb_url.clone(),
             metadata_status: self.metadata_status.clone(),
             metadata_locked: self.metadata_locked,
+            installer: InstallerOverride {
+                mode: installer_mode(&self.installer_mode),
+                path: self.installer_path.clone(),
+                kind: installer_type(&self.installer_type),
+                args: self.installer_args.clone(),
+            },
+            launch_override: self.launch_exe.as_ref().map(|exe| LaunchSpec {
+                exe: exe.clone(),
+                args: self.launch_args.clone(),
+                working_dir: self.launch_working_dir.clone(),
+            }),
+            my_launch: None,
         }
     }
 }
@@ -130,12 +190,101 @@ pub async fn visible_game(state: &AppState, user: &CurrentUser, id: i64) -> AppR
     row.ok_or(AppError::NotFound)
 }
 
+/// The game's details as `user` sees them, with their own launch choice.
+async fn detail_for(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<GameDetail> {
+    let mut detail = visible_game(state, user, id).await?.detail();
+    let mine: Option<(String, String, String)> =
+        sqlx::query_as("SELECT exe, args, working_dir FROM user_game_launch WHERE user_id = ? AND game_id = ?")
+            .bind(user.id)
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+    detail.my_launch = mine.map(|(exe, args, working_dir)| LaunchSpec { exe, args, working_dir });
+    Ok(detail)
+}
+
 pub async fn detail(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<i64>,
 ) -> AppResult<Json<GameDetail>> {
-    Ok(Json(visible_game(&state, &user, id).await?.detail()))
+    Ok(Json(detail_for(&state, &user, id).await?))
+}
+
+/// `PUT /games/{id}/launch`: the program that starts the game for this
+/// user, on every device.
+pub async fn set_my_launch(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Json(spec): Json<LaunchSpec>,
+) -> AppResult<Json<GameDetail>> {
+    visible_game(&state, &user, id).await?;
+    let spec = spec.cleaned().map_err(AppError::BadRequest)?;
+    sqlx::query(
+        "INSERT INTO user_game_launch (user_id, game_id, exe, args, working_dir, updated_at) VALUES (?, ?, ?, ?, ?, ?) \
+         ON CONFLICT (user_id, game_id) DO UPDATE SET exe = excluded.exe, args = excluded.args, \
+         working_dir = excluded.working_dir, updated_at = excluded.updated_at",
+    )
+    .bind(user.id)
+    .bind(id)
+    .bind(&spec.exe)
+    .bind(&spec.args)
+    .bind(&spec.working_dir)
+    .bind(now())
+    .execute(&state.db)
+    .await?;
+    Ok(Json(detail_for(&state, &user, id).await?))
+}
+
+/// `DELETE /games/{id}/launch`: back to the mod's, the admin's or the
+/// detected program.
+pub async fn reset_my_launch(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<StatusCode> {
+    visible_game(&state, &user, id).await?;
+    sqlx::query("DELETE FROM user_game_launch WHERE user_id = ? AND game_id = ?")
+        .bind(user.id)
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /admin/games/{id}/install-options`: which installer runs and which
+/// program starts the game, for every user.
+pub async fn set_install_options(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(id): Path<i64>,
+    Json(options): Json<InstallOptions>,
+) -> AppResult<Json<GameDetail>> {
+    visible_game(&state, &admin, id).await?;
+    let installer = options.installer.cleaned().map_err(AppError::BadRequest)?;
+    let launch = options
+        .launch
+        .filter(|l| !l.exe.trim().is_empty())
+        .map(|l| l.cleaned())
+        .transpose()
+        .map_err(AppError::BadRequest)?;
+    sqlx::query(
+        "UPDATE games SET installer_mode = ?, installer_path = ?, installer_type = ?, installer_args = ?, \
+         launch_exe = ?, launch_args = ?, launch_working_dir = ? WHERE id = ?",
+    )
+    .bind(installer_mode_str(installer.mode))
+    .bind(&installer.path)
+    .bind(installer_type_str(installer.kind))
+    .bind(&installer.args)
+    .bind(launch.as_ref().map(|l| l.exe.clone()))
+    .bind(launch.as_ref().map(|l| l.args.clone()).unwrap_or_default())
+    .bind(launch.as_ref().map(|l| l.working_dir.clone()).unwrap_or_default())
+    .bind(id)
+    .execute(&state.db)
+    .await?;
+    tracing::info!(game_id = id, admin = %admin.username, "install options changed");
+    Ok(Json(detail_for(&state, &admin, id).await?))
 }
 
 pub async fn cover(

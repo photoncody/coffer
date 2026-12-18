@@ -46,6 +46,30 @@ export interface GameDetail extends GameSummary {
   igdb_url: string | null;
   metadata_status: 'pending' | 'matched' | 'not_found' | 'error';
   metadata_locked: boolean;
+  installer: InstallerOverride;
+  /** The program an admin chose to start the game. */
+  launch_override: LaunchSpec | null;
+  /** The program the signed-in user chose. */
+  my_launch: LaunchSpec | null;
+}
+
+/** A program inside the game's folder, with forward slashes. */
+export interface LaunchSpec {
+  exe: string;
+  args: string;
+  working_dir: string;
+}
+
+export type InstallerMode = 'auto' | 'portable' | 'file';
+export type InstallerType = 'auto' | 'inno' | 'nsis' | 'msi' | 'interactive';
+
+export interface InstallerOverride {
+  mode: InstallerMode;
+  /** With `file`: the installer's path inside the archive. */
+  path: string | null;
+  type: InstallerType;
+  /** Replaces Coffer's arguments; `{dir}` is the install folder. */
+  args: string | null;
 }
 
 export interface Device {
@@ -171,4 +195,6 @@ export interface ModInfo {
   revision: number;
   created_at: number;
   updated_at: number;
+  /** A program the mod brings that starts the game while it is installed. */
+  launch: LaunchSpec | null;
 }
