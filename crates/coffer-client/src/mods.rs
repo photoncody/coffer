@@ -33,6 +33,10 @@ pub struct InstalledMod {
     pub version: Option<String>,
     pub installed_at: i64,
     pub files: Vec<ModFile>,
+    /// A program the mod brings that starts the game, as last heard from
+    /// the server.
+    #[serde(default)]
+    pub launch: Option<crate::install::detect::LaunchTarget>,
 }
 
 /// Paths compare case-insensitively on Windows, like the file system.
@@ -256,6 +260,7 @@ mod tests {
                 sha256: String::new(),
                 replaced_game_file: false,
             }],
+            launch: None,
         }];
         let err = apply(game.path(), "Data", extracted.path(), 2, &owned_files(&installed, 2)).unwrap_err();
         assert!(err.to_string().contains("Mod A"), "{err}");

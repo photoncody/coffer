@@ -16,7 +16,16 @@
   let busy = $state<number | null>(null);
 
   // Admin form, for a new mod (id null) or an existing one.
-  let form = $state<{ id: number | null; name: string; version: string; description: string; target_dir: string; strip_top_folder: boolean } | null>(null);
+  let form = $state<{
+    id: number | null;
+    name: string;
+    version: string;
+    description: string;
+    target_dir: string;
+    strip_top_folder: boolean;
+    launch_exe: string;
+    launch_args: string;
+  } | null>(null);
   let file = $state<File | null>(null);
   let uploadPercent = $state<number | null>(null);
 
@@ -66,7 +75,7 @@
 
   // --- Admin ---
   function startNew() {
-    form = { id: null, name: '', version: '', description: '', target_dir: '', strip_top_folder: true };
+    form = { id: null, name: '', version: '', description: '', target_dir: '', strip_top_folder: true, launch_exe: '', launch_args: '' };
     file = null;
   }
 
@@ -78,6 +87,8 @@
       description: m.description ?? '',
       target_dir: m.target_dir,
       strip_top_folder: m.strip_top_folder,
+      launch_exe: m.launch?.exe ?? '',
+      launch_args: m.launch?.args ?? '',
     };
     file = null;
   }
@@ -121,6 +132,7 @@
       description: form.description,
       target_dir: form.target_dir,
       strip_top_folder: form.strip_top_folder,
+      launch: form.launch_exe.trim() ? { exe: form.launch_exe, args: form.launch_args, working_dir: '' } : null,
     };
     run(-1, async () => {
       const saved =
@@ -184,6 +196,11 @@
                 {#if m.file_name}{`${formatBytes(m.size_bytes)} · `}{/if}into {#if m.target_dir}<code>{m.target_dir}</code>{:else}the game folder{/if}
                 · updated {formatDate(m.updated_at)}
               </p>
+              {#if m.launch}
+                <p class="muted small">
+                  Starts the game with <code>{m.launch.exe}</code>{#if m.launch.args}&nbsp;<code>{m.launch.args}</code>{/if} while installed
+                </p>
+              {/if}
               {#if p}
                 <p class="small">
                   {p.phase === 'downloading' ? `Downloading… ${p.total ? Math.floor((p.done / p.total) * 100) : 0}%` : p.phase === 'installing' ? 'Installing…' : 'Removing…'}
@@ -233,6 +250,17 @@
           <input type="checkbox" bind:checked={form.strip_top_folder} />
           Drop the archive's top folder when it has only one (common for downloaded mods)
         </label>
+        <div class="grid">
+          <label class="field">
+            Starts the game with (optional, inside the game folder)
+            <input type="text" bind:value={form.launch_exe} placeholder="e.g. skse64_loader.exe" />
+          </label>
+          <label class="field">
+            Its arguments
+            <input type="text" bind:value={form.launch_args} maxlength="1000" disabled={!form.launch_exe.trim()} />
+          </label>
+        </div>
+        <p class="muted small">For script extenders and mod loaders: while the mod is installed, the game starts with this program instead.</p>
         <label class="field">
           {form.id === null ? 'Archive' : 'New archive (optional; clients will be offered an update)'}
           <input type="file" accept=".zip,.7z,.rar" onchange={(e) => (file = e.currentTarget.files?.[0] ?? null)} />

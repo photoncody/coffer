@@ -61,7 +61,16 @@ export interface InstalledGame {
   title: string;
   version: string | null;
   install_dir: string;
+  /** The program that starts the game. */
   launch: LaunchTarget | null;
+  /** Who chose it. */
+  launch_source: 'user' | 'mod' | 'admin' | 'detected' | null;
+  /** With a `mod` source: the mod's name. */
+  launch_mod: string | null;
+  /** Earlier choices passed over because their program is missing. */
+  launch_skipped: string[];
+  /** The user's own choice, if they made one. */
+  user_launch: LaunchTarget | null;
   size_bytes: number;
   installed_at: number;
   last_played_at: number | null;

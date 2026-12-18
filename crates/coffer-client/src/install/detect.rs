@@ -7,6 +7,8 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use coffer_core::api::{InstallerMode, InstallerOverride, InstallerType, LaunchSpec, clean_relative_path};
+use coffer_core::filename::GameKind;
 use serde::{Deserialize, Serialize};
 
 /// The kind of installer found in an archive.
@@ -27,9 +29,51 @@ pub enum InstallerKind {
 pub struct Installer {
     pub path: PathBuf,
     pub kind: InstallerKind,
+    /// Arguments an admin set, replacing [`Installer::silent_args`];
+    /// `{dir}` stands for the install folder.
+    pub custom_args: Option<String>,
+    /// An admin asked for the installer's own window, whatever its kind.
+    pub interactive: bool,
+}
+
+/// How to run an installer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallerCommand {
+    pub program: PathBuf,
+    pub args: String,
+    /// The installer shows its own window and the user follows it.
+    pub interactive: bool,
 }
 
 impl Installer {
+    pub fn new(path: PathBuf, kind: InstallerKind) -> Self {
+        Self { path, kind, custom_args: None, interactive: false }
+    }
+
+    /// The program and arguments that install into `target`.
+    pub fn command(&self, target: &Path) -> InstallerCommand {
+        let interactive = self.interactive || self.kind == InstallerKind::Unknown;
+        let msi = self.kind == InstallerKind::Msi;
+        let package = || format!("/i \"{}\"", self.path.display());
+        let args = match &self.custom_args {
+            Some(custom) => {
+                let custom = custom.replace("{dir}", &target.display().to_string());
+                if msi { format!("{} {custom}", package()) } else { custom }
+            }
+            // An MSI with its window still goes through msiexec.
+            None if interactive => {
+                if msi {
+                    package()
+                } else {
+                    String::new()
+                }
+            }
+            None => self.silent_args(target).unwrap_or_default(),
+        };
+        let program = if self.kind == InstallerKind::Msi { PathBuf::from("msiexec.exe") } else { self.path.clone() };
+        InstallerCommand { program, args, interactive }
+    }
+
     /// Command-line arguments for an unattended install into `target`.
     /// Returns `None` for installers that can't be run unattended.
     pub fn silent_args(&self, target: &Path) -> Option<String> {
@@ -92,9 +136,56 @@ pub fn find_installer(extracted: &Path) -> Option<Installer> {
     let lone_exe_with_bins = (exes.len() == 1 && !with_ext("bin").is_empty()).then(|| exes[0]);
 
     if let Some(path) = named_setup.copied().or(lone_exe_with_bins) {
-        return Some(Installer { kind: sniff_exe(path), path: path.clone() });
+        return Some(Installer::new(path.clone(), sniff_exe(path)));
     }
-    with_ext("msi").first().map(|p| Installer { path: (*p).clone(), kind: InstallerKind::Msi })
+    with_ext("msi").first().map(|p| Installer::new((*p).clone(), InstallerKind::Msi))
+}
+
+/// The installer to run for an extracted archive, following what an admin
+/// set for the game. `None` installs it as a portable game. Fails when the
+/// admin named a file that isn't in the archive.
+pub fn choose_installer(
+    extracted: &Path,
+    kind: GameKind,
+    over: &InstallerOverride,
+) -> Result<Option<Installer>, String> {
+    let found = match over.mode {
+        InstallerMode::Portable => return Ok(None),
+        InstallerMode::Auto => match kind {
+            GameKind::WindowsPortable | GameKind::LinuxPortable => return Ok(None),
+            _ => find_installer(extracted),
+        },
+        InstallerMode::File => {
+            let rel = over.path.as_deref().and_then(clean_relative_path).filter(|p| !p.is_empty());
+            let rel = rel.ok_or("The installer set for this game has no valid path. Ask an admin to fix it.")?;
+            // The path may include the archive's wrapper folder or not.
+            let path = [extracted.to_path_buf(), content_root(extracted)]
+                .iter()
+                .map(|base| base.join(&rel))
+                .find(|p| p.is_file())
+                .ok_or_else(|| {
+                    format!("The installer set for this game, {rel}, is not in the archive. Ask an admin to fix it.")
+                })?;
+            let kind = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("msi")) {
+                InstallerKind::Msi
+            } else {
+                sniff_exe(&path)
+            };
+            Some(Installer::new(path, kind))
+        }
+    };
+    Ok(found.map(|mut installer| {
+        // Interactive keeps the kind: an MSI still needs msiexec.
+        match over.kind {
+            InstallerType::Auto => {}
+            InstallerType::Inno => installer.kind = InstallerKind::Inno,
+            InstallerType::Nsis => installer.kind = InstallerKind::Nsis,
+            InstallerType::Msi => installer.kind = InstallerKind::Msi,
+            InstallerType::Interactive => installer.interactive = true,
+        }
+        installer.custom_args = over.args.clone().filter(|a| !a.trim().is_empty());
+        installer
+    }))
 }
 
 /// Tells Inno Setup and NSIS installers apart by text in the first few MB
@@ -126,18 +217,9 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// How to start a game.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LaunchTarget {
-    /// Path of the executable, relative to the install folder.
-    pub exe: String,
-    #[serde(default)]
-    pub args: String,
-    /// Working folder relative to the install folder; empty means the
-    /// executable's folder.
-    #[serde(default)]
-    pub working_dir: String,
-}
+/// How to start a game: the program, relative to the install folder, its
+/// arguments and working folder.
+pub type LaunchTarget = LaunchSpec;
 
 #[derive(Debug, Deserialize)]
 struct GogInfo {
@@ -318,13 +400,104 @@ mod tests {
 
     #[test]
     fn silent_arguments() {
-        let inno = Installer { path: "setup.exe".into(), kind: InstallerKind::Inno };
+        let inno = Installer::new("setup.exe".into(), InstallerKind::Inno);
         let args = inno.silent_args(Path::new("D:/Games/My Game")).unwrap();
         assert!(args.contains("/VERYSILENT") && args.ends_with("/DIR=\"D:/Games/My Game\""));
-        let nsis = Installer { path: "setup.exe".into(), kind: InstallerKind::Nsis };
+        let nsis = Installer::new("setup.exe".into(), InstallerKind::Nsis);
         assert_eq!(nsis.silent_args(Path::new("D:/Games/My Game")).unwrap(), "/S /D=D:/Games/My Game");
-        let other = Installer { path: "setup.exe".into(), kind: InstallerKind::Unknown };
+        let other = Installer::new("setup.exe".into(), InstallerKind::Unknown);
         assert!(other.silent_args(Path::new("x")).is_none());
+    }
+
+    #[test]
+    fn installer_commands() {
+        let target = Path::new("D:/Games/My Game");
+        let inno = Installer::new("setup.exe".into(), InstallerKind::Inno).command(target);
+        assert_eq!(inno.program, PathBuf::from("setup.exe"));
+        assert!(!inno.interactive && inno.args.contains("/VERYSILENT"));
+
+        let other = Installer::new("setup.exe".into(), InstallerKind::Unknown).command(target);
+        assert!(other.interactive && other.args.is_empty());
+
+        // An admin's arguments replace Coffer's.
+        let mut custom = Installer::new("setup.exe".into(), InstallerKind::Nsis);
+        custom.custom_args = Some("/S /NCRC /D={dir}".into());
+        assert_eq!(custom.command(target).args, "/S /NCRC /D=D:/Games/My Game");
+        // ...an MSI still gets its package first.
+        let mut msi = Installer::new("pkg/game.msi".into(), InstallerKind::Msi);
+        msi.custom_args = Some("/qb INSTALLDIR=\"{dir}\"".into());
+        let msi = msi.command(target);
+        assert_eq!(msi.program, PathBuf::from("msiexec.exe"));
+        assert_eq!(msi.args, "/i \"pkg/game.msi\" /qb INSTALLDIR=\"D:/Games/My Game\"");
+        // ...and an interactive one gets them too.
+        let mut interactive = Installer::new("setup.exe".into(), InstallerKind::Unknown);
+        interactive.custom_args = Some("/lang=en".into());
+        let interactive = interactive.command(target);
+        assert!(interactive.interactive);
+        assert_eq!(interactive.args, "/lang=en");
+        // An MSI shown with its window still runs through msiexec.
+        let mut windowed = Installer::new("pkg/game.msi".into(), InstallerKind::Msi);
+        windowed.interactive = true;
+        let plain = windowed.command(target);
+        assert_eq!(
+            (plain.program, plain.args, plain.interactive),
+            ("msiexec.exe".into(), "/i \"pkg/game.msi\"".into(), true)
+        );
+        windowed.custom_args = Some("TRANSFORMS=en.mst".into());
+        assert_eq!(windowed.command(target).args, "/i \"pkg/game.msi\" TRANSFORMS=en.mst");
+    }
+
+    #[test]
+    fn admin_chooses_the_installer() {
+        use coffer_core::api::{InstallerMode, InstallerOverride, InstallerType};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Wrapper");
+        touch(&root.join("setup.exe"), b"MZ Inno Setup");
+        touch(&root.join("Game/install_game.exe"), b"MZ Nullsoft");
+        touch(&root.join("Game/data.bin"), b"d");
+        let auto = InstallerOverride::default();
+
+        // Automatic: the setup.exe; nothing for a game tagged portable.
+        let found = choose_installer(dir.path(), GameKind::Unknown, &auto).unwrap().unwrap();
+        assert_eq!(lower_name(&found.path), "setup.exe");
+        assert!(choose_installer(dir.path(), GameKind::WindowsPortable, &auto).unwrap().is_none());
+
+        // Portable, even for a game tagged as an installer.
+        let portable = InstallerOverride { mode: InstallerMode::Portable, ..Default::default() };
+        assert!(choose_installer(dir.path(), GameKind::WindowsSetup, &portable).unwrap().is_none());
+
+        // A named file, with or without the wrapper folder, even when tagged portable.
+        for path in ["Game/install_game.exe", "Wrapper\\Game\\install_game.exe"] {
+            let file = InstallerOverride { mode: InstallerMode::File, path: Some(path.into()), ..Default::default() };
+            let found = choose_installer(dir.path(), GameKind::WindowsPortable, &file).unwrap().unwrap();
+            assert_eq!(found.path, root.join("Game/install_game.exe"), "{path}");
+            assert_eq!(found.kind, InstallerKind::Nsis);
+        }
+        let missing =
+            InstallerOverride { mode: InstallerMode::File, path: Some("nope.exe".into()), ..Default::default() };
+        assert!(choose_installer(dir.path(), GameKind::Unknown, &missing).unwrap_err().contains("nope.exe"));
+        let escape =
+            InstallerOverride { mode: InstallerMode::File, path: Some("../../x.exe".into()), ..Default::default() };
+        assert!(choose_installer(dir.path(), GameKind::Unknown, &escape).is_err());
+
+        // Type and arguments apply to the found installer.
+        let typed =
+            InstallerOverride { kind: InstallerType::Interactive, args: Some("/lang=en".into()), ..Default::default() };
+        let found = choose_installer(dir.path(), GameKind::Unknown, &typed).unwrap().unwrap();
+        assert_eq!(
+            (found.kind, found.interactive, found.custom_args.as_deref()),
+            (InstallerKind::Inno, true, Some("/lang=en"))
+        );
+        // An interactive MSI stays an MSI.
+        touch(&root.join("pkg/game.msi"), b"msi");
+        let msi = InstallerOverride {
+            mode: InstallerMode::File,
+            path: Some("pkg/game.msi".into()),
+            kind: InstallerType::Interactive,
+            args: None,
+        };
+        let found = choose_installer(dir.path(), GameKind::Unknown, &msi).unwrap().unwrap();
+        assert_eq!((found.kind, found.interactive), (InstallerKind::Msi, true));
     }
 
     #[test]

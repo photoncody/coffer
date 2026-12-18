@@ -171,6 +171,7 @@ async fn install<R: Runtime>(
                 version: info.version,
                 installed_at: crate::install::now(),
                 files,
+                launch: info.launch,
             });
             store_mods(state, server, game_id, list).await
         }

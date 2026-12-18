@@ -5,7 +5,7 @@ use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
-use coffer_core::api::{ModInfo, is_safe_target_dir};
+use coffer_core::api::{LaunchSpec, ModInfo, is_safe_target_dir};
 use coffer_core::filename::ArchiveFormat;
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -36,6 +36,9 @@ struct Row {
     revision: i64,
     created_at: i64,
     updated_at: i64,
+    launch_exe: Option<String>,
+    launch_args: String,
+    launch_working_dir: String,
 }
 
 impl From<Row> for ModInfo {
@@ -55,12 +58,13 @@ impl From<Row> for ModInfo {
             revision: r.revision,
             created_at: r.created_at,
             updated_at: r.updated_at,
+            launch: r.launch_exe.map(|exe| LaunchSpec { exe, args: r.launch_args, working_dir: r.launch_working_dir }),
         }
     }
 }
 
 const COLUMNS: &str = "id, game_id, name, version, description, target_dir, strip_top_folder, file_name, format, \
-                       size_bytes, sha256, revision, created_at, updated_at";
+                       size_bytes, sha256, revision, created_at, updated_at, launch_exe, launch_args, launch_working_dir";
 
 async fn load(state: &AppState, game_id: i64, mod_id: i64) -> AppResult<ModInfo> {
     let row: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM mods WHERE id = ? AND game_id = ?"))
@@ -127,6 +131,10 @@ pub struct ModFields {
     target_dir: String,
     #[serde(default)]
     strip_top_folder: bool,
+    /// The program the mod brings that starts the game; `None` or an empty
+    /// path for none.
+    #[serde(default)]
+    launch: Option<LaunchSpec>,
 }
 
 fn clean(fields: ModFields) -> AppResult<ModFields> {
@@ -140,6 +148,12 @@ fn clean(fields: ModFields) -> AppResult<ModFields> {
             "the folder must be inside the game's folder, e.g. Data/Mods (no .. or drive letters)".into(),
         ));
     }
+    let launch = fields
+        .launch
+        .filter(|l| !l.exe.trim().is_empty())
+        .map(|l| l.cleaned())
+        .transpose()
+        .map_err(AppError::BadRequest)?;
     let opt = |s: Option<String>| s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     Ok(ModFields {
         name,
@@ -147,7 +161,18 @@ fn clean(fields: ModFields) -> AppResult<ModFields> {
         description: opt(fields.description),
         target_dir,
         strip_top_folder: fields.strip_top_folder,
+        launch,
     })
+}
+
+impl ModFields {
+    /// `launch_exe`, `launch_args`, `launch_working_dir` as stored.
+    fn launch_columns(&self) -> (Option<String>, String, String) {
+        match &self.launch {
+            Some(l) => (Some(l.exe.clone()), l.args.clone(), l.working_dir.clone()),
+            None => (None, String::new(), String::new()),
+        }
+    }
 }
 
 pub async fn create(
@@ -160,10 +185,11 @@ pub async fn create(
         sqlx::query_scalar("SELECT id FROM games WHERE id = ?").bind(id).fetch_optional(&state.db).await?;
     exists.ok_or(AppError::NotFound)?;
     let f = clean(fields)?;
+    let (launch_exe, launch_args, launch_working_dir) = f.launch_columns();
     let t = now();
     let mod_id = sqlx::query(
-        "INSERT INTO mods (game_id, name, version, description, target_dir, strip_top_folder, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO mods (game_id, name, version, description, target_dir, strip_top_folder, launch_exe, \
+         launch_args, launch_working_dir, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id)
     .bind(&f.name)
@@ -171,6 +197,9 @@ pub async fn create(
     .bind(&f.description)
     .bind(&f.target_dir)
     .bind(f.strip_top_folder)
+    .bind(launch_exe)
+    .bind(launch_args)
+    .bind(launch_working_dir)
     .bind(t)
     .bind(t)
     .execute(&state.db)
@@ -187,15 +216,19 @@ pub async fn update(
 ) -> AppResult<Json<ModInfo>> {
     load(&state, id, mod_id).await?;
     let f = clean(fields)?;
+    let (launch_exe, launch_args, launch_working_dir) = f.launch_columns();
     sqlx::query(
-        "UPDATE mods SET name = ?, version = ?, description = ?, target_dir = ?, strip_top_folder = ?, updated_at = ? \
-         WHERE id = ?",
+        "UPDATE mods SET name = ?, version = ?, description = ?, target_dir = ?, strip_top_folder = ?, \
+         launch_exe = ?, launch_args = ?, launch_working_dir = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&f.name)
     .bind(&f.version)
     .bind(&f.description)
     .bind(&f.target_dir)
     .bind(f.strip_top_folder)
+    .bind(launch_exe)
+    .bind(launch_args)
+    .bind(launch_working_dir)
     .bind(now())
     .bind(mod_id)
     .execute(&state.db)

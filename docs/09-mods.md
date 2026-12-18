@@ -11,6 +11,7 @@ In the web UI, open the game and choose **Add a mod** in the **Mods** section:
 | Name, version, description | Shown to players. |
 | Unpack into | The folder inside the game's folder the mod belongs in, e.g. `Data` for many Bethesda games or `BepInEx/plugins` for BepInEx mods. Leave it empty for the game folder itself. |
 | Drop the archive's top folder | Many downloaded mods wrap everything in one folder named after the mod. Tick this to unpack what is *inside* that folder. It only applies when the archive has exactly one top-level folder. |
+| Starts the game with | Optional. For script extenders and mod loaders (e.g. `skse64_loader.exe`): a program inside the game's folder, with its arguments, that starts the game while the mod is installed. When the mod is removed, the game starts as before. A player's own choice under **Launch options** still comes first. |
 | Archive | The mod as a `.zip`, `.7z` or `.rar`. |
 
 To publish a new version, choose **Edit** and pick the new archive. Clients that have the mod are offered an **Update**. **Delete** removes the mod from the server; computers that installed it keep it until it is removed there.

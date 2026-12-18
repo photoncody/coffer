@@ -35,6 +35,23 @@ Text in square brackets, such as `[GOG]`, is dropped from the title. Other text 
 
 Without a `W_S`/`W_P` tag the client will look inside the archive to decide how to install it.
 
+## Correcting how a game installs and starts
+
+When the client picks the wrong installer, or starts the wrong program, an admin can fix it for everyone. Open the game in the web UI and choose **Change** under **Install and launch**:
+
+| Setting | What it does |
+|---|---|
+| Installer: **Detect automatically** | The default: an `.exe` named `setup*` or `install*`, a lone `.exe` next to `.bin` files (GOG), or an `.msi`. Games tagged `W_P` are copied as they are. |
+| Installer: **No installer** | Never runs an installer; the archive's files are copied into place, even for a game tagged `W_S`. |
+| Installer: **Run this file** | Runs the file at this path inside the archive, e.g. `Game/install_game.exe`. The archive's single top folder may be included in the path or left out. If the file isn't there, the install stops with a message saying so. |
+| Installer type | Normally recognized from the file. Choose Inno Setup, NSIS or MSI to use Coffer's silent install for that kind, or **Other** to show the installer's window so the player follows it. |
+| Arguments | Replace Coffer's silent-install arguments. `{dir}` is replaced by the game's install folder, e.g. `/S /D={dir}`. For an `.msi`, Coffer still passes `/i "<package>"` first. |
+| Program that starts the game | A path inside the install folder, e.g. `bin/x64/game.exe`, with optional arguments and working folder (empty runs it from its own folder, `.` from the game's folder). Leave it empty to let each PC detect the program. |
+
+Installer settings apply to the next install. The program applies to games already installed too: clients pick it up the next time the game's page is opened or the game is started.
+
+Players can still choose their own program (see [Windows client](07-client.md#playing)), and a mod can bring one (see [Mods](09-mods.md)). The order is: the player's own choice, then a program from an installed mod, then the admin's, then the detected one. A choice whose program is missing on that PC is skipped, and the client says so.
+
 ## Scans
 
 The library is scanned when Coffer starts, every `COFFER_SCAN_INTERVAL_MINUTES` (60 by default), and when an admin chooses **Scan now** on **Library admin**. A scan of a few thousand files takes about a second.

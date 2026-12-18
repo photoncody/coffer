@@ -90,6 +90,167 @@ pub struct GameDetail {
     pub igdb_url: Option<String>,
     pub metadata_status: String,
     pub metadata_locked: bool,
+    /// How the client installs the archive; an admin can override it.
+    #[serde(default)]
+    pub installer: InstallerOverride,
+    /// The program an admin chose to start the game, instead of the one the
+    /// client detects.
+    #[serde(default)]
+    pub launch_override: Option<LaunchSpec>,
+    /// The program the signed-in user chose to start the game (for example
+    /// a mod's loader). Wins over every other choice.
+    #[serde(default)]
+    pub my_launch: Option<LaunchSpec>,
+}
+
+/// How to start a game: a program inside its install folder.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LaunchSpec {
+    /// Path of the program, relative to the install folder, forward slashes.
+    pub exe: String,
+    #[serde(default)]
+    pub args: String,
+    /// Working folder relative to the install folder; empty means the
+    /// program's own folder.
+    #[serde(default)]
+    pub working_dir: String,
+}
+
+/// The longest command line an admin or user may give.
+pub const MAX_ARGS_LEN: usize = 1000;
+
+/// Command-line arguments: short enough, on one line.
+pub fn clean_args(args: &str) -> Result<String, String> {
+    let args = args.trim();
+    if args.chars().count() > MAX_ARGS_LEN {
+        return Err(format!("the arguments are longer than {MAX_ARGS_LEN} characters"));
+    }
+    if args.chars().any(char::is_control) {
+        return Err("the arguments must be on one line".into());
+    }
+    Ok(args.to_string())
+}
+
+/// A relative path as typed by a person (backslashes, a leading `./` or
+/// slash allowed), normalized to forward slashes. `None` when it would
+/// leave its folder.
+pub fn clean_relative_path(path: &str) -> Option<String> {
+    let path = path.trim().replace('\\', "/");
+    let path = path.trim_start_matches("./").trim_matches('/');
+    is_safe_target_dir(path).then(|| path.to_string())
+}
+
+/// A launch working folder: empty means the program's own folder, `.`
+/// (or `./`, `/`) the game's folder, as in GOG's `workingDir`.
+fn clean_working_dir(dir: &str) -> Option<String> {
+    let typed = dir.trim();
+    if typed.is_empty() {
+        return Some(String::new());
+    }
+    let typed = typed.replace('\\', "/");
+    if typed.trim_matches('/') == "." {
+        return Some(".".into());
+    }
+    clean_relative_path(&typed).map(|dir| if dir.is_empty() { ".".into() } else { dir })
+}
+
+impl LaunchSpec {
+    /// Trims and checks what a person typed: the program and working
+    /// folder must stay inside the install folder.
+    pub fn cleaned(&self) -> Result<LaunchSpec, String> {
+        let exe = clean_relative_path(&self.exe)
+            .filter(|p| !p.is_empty())
+            .ok_or("the program must be a path inside the game's folder, e.g. bin/game.exe")?;
+        let working_dir = clean_working_dir(&self.working_dir)
+            .ok_or("the working folder must be inside the game's folder, e.g. bin, or . for the game's folder")?;
+        Ok(LaunchSpec { exe, args: clean_args(&self.args)?, working_dir })
+    }
+}
+
+/// Which installer the client runs, as an admin set it.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallerMode {
+    /// Look for an installer in the archive (`setup*.exe`, `.msi`, ...).
+    #[default]
+    Auto,
+    /// Never run an installer: copy the archive's files into place.
+    Portable,
+    /// Run the file at [`InstallerOverride::path`].
+    File,
+}
+
+/// What kind of installer it is, which decides the silent-install
+/// arguments.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallerType {
+    /// Recognize it from the file.
+    #[default]
+    Auto,
+    Inno,
+    Nsis,
+    Msi,
+    /// Run it with its own window; the user follows it.
+    Interactive,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstallerOverride {
+    #[serde(default)]
+    pub mode: InstallerMode,
+    /// With [`InstallerMode::File`]: the installer's path inside the
+    /// archive, forward slashes.
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default, rename = "type")]
+    pub kind: InstallerType,
+    /// Arguments that replace Coffer's own; `{dir}` stands for the install
+    /// folder. For an MSI package Coffer still passes `/i "<package>"`
+    /// first.
+    #[serde(default)]
+    pub args: Option<String>,
+}
+
+impl InstallerOverride {
+    pub fn is_default(&self) -> bool {
+        *self == InstallerOverride::default()
+    }
+
+    /// Trims and checks what an admin typed.
+    pub fn cleaned(&self) -> Result<InstallerOverride, String> {
+        let path = match self.mode {
+            InstallerMode::File => Some(
+                self.path
+                    .as_deref()
+                    .and_then(clean_relative_path)
+                    .filter(|p| !p.is_empty())
+                    .ok_or("give the installer's path inside the archive, e.g. Game/setup.exe")?,
+            ),
+            _ => None,
+        };
+        let (kind, args) = match self.mode {
+            InstallerMode::Portable => (InstallerType::Auto, None),
+            _ => {
+                let args = match self.args.as_deref() {
+                    Some(a) => Some(clean_args(a)?).filter(|a| !a.is_empty()),
+                    None => None,
+                };
+                (self.kind, args)
+            }
+        };
+        Ok(InstallerOverride { mode: self.mode, path, kind, args })
+    }
+}
+
+/// `PUT /api/v1/admin/games/{id}/install-options`
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InstallOptions {
+    #[serde(default)]
+    pub installer: InstallerOverride,
+    /// `None` lets the client detect the program.
+    #[serde(default)]
+    pub launch: Option<LaunchSpec>,
 }
 
 /// Name of the JSON file inside every save archive.
@@ -212,6 +373,10 @@ pub struct ModInfo {
     pub revision: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// A program the mod brings (such as a script loader) that starts the
+    /// game while the mod is installed.
+    #[serde(default)]
+    pub launch: Option<LaunchSpec>,
 }
 
 /// Whether a mod's target folder stays inside the game's folder on every
@@ -241,5 +406,57 @@ mod mod_tests {
         assert!(!is_safe_target_dir("Data\\..\\.."));
         assert!(!is_safe_target_dir("C:/Windows"));
         assert!(!is_safe_target_dir("./Data"));
+    }
+
+    #[test]
+    fn launch_specs_are_cleaned() {
+        let typed =
+            LaunchSpec { exe: " .\\bin\\skse64_loader.exe ".into(), args: " -x ".into(), working_dir: "/bin/".into() };
+        assert_eq!(
+            typed.cleaned().unwrap(),
+            LaunchSpec { exe: "bin/skse64_loader.exe".into(), args: "-x".into(), working_dir: "bin".into() }
+        );
+        for bad in ["", "../x.exe", "C:/Windows/x.exe", "bin/../../x.exe"] {
+            assert!(LaunchSpec { exe: bad.into(), ..Default::default() }.cleaned().is_err(), "{bad}");
+        }
+        let newline = LaunchSpec { exe: "a.exe".into(), args: "-a\n-b".into(), working_dir: String::new() };
+        assert!(newline.cleaned().is_err());
+        let long = LaunchSpec { exe: "a.exe".into(), args: "x".repeat(MAX_ARGS_LEN + 1), working_dir: String::new() };
+        assert!(long.cleaned().is_err());
+
+        // Working folder: empty is the program's folder, "." the game's.
+        let dir =
+            |d: &str| LaunchSpec { exe: "bin/a.exe".into(), working_dir: d.into(), ..Default::default() }.cleaned();
+        for (typed, kept) in [("", ""), ("  ", ""), (".", "."), ("./", "."), ("/", "."), (".\\", "."), ("./bin", "bin")]
+        {
+            assert_eq!(dir(typed).unwrap().working_dir, kept, "{typed:?}");
+        }
+        assert!(dir("..").is_err() && dir("bin/..").is_err());
+    }
+
+    #[test]
+    fn installer_overrides_are_cleaned() {
+        let file = InstallerOverride {
+            mode: InstallerMode::File,
+            path: Some("\\Game\\install_game.exe".into()),
+            kind: InstallerType::Inno,
+            args: Some("  ".into()),
+        };
+        let cleaned = file.cleaned().unwrap();
+        assert_eq!(cleaned.path.as_deref(), Some("Game/install_game.exe"));
+        assert_eq!(cleaned.args, None);
+        assert!(InstallerOverride { mode: InstallerMode::File, ..Default::default() }.cleaned().is_err());
+        let portable = InstallerOverride {
+            mode: InstallerMode::Portable,
+            path: Some("x.exe".into()),
+            kind: InstallerType::Msi,
+            args: Some("/x".into()),
+        };
+        let portable = portable.cleaned().unwrap();
+        assert_eq!(portable.mode, InstallerMode::Portable);
+        assert_eq!((portable.path, portable.kind, portable.args), (None, InstallerType::Auto, None));
+        // Old servers send no installer field.
+        let detail: InstallOptions = serde_json::from_str("{}").unwrap();
+        assert!(detail.installer.is_default() && detail.launch.is_none());
     }
 }

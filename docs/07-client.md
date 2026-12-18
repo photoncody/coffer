@@ -44,7 +44,9 @@ Installs run one at a time; the top bar shows the current one.
 
 Choose **Play**. Before the game starts, the client brings its saves up to date from the server; when the game closes, it uploads changed saves and records when you last played and for how long. See [Save sync](08-saves.md).
 
-If the wrong program starts, or none was found, open **Launch options** on the game's page and pick the right executable. You can also add command-line arguments there.
+The game's page shows which program starts the game and who chose it. If the wrong program starts, or none was found, open **Launch options** and pick the right one from the list, or choose **Browse…** to pick any program in the game's folder (for example a mod loader the list leaves out). You can also add command-line arguments there.
+
+Your choice is saved on the server, so it follows you to every PC you play on and survives reinstalling the game. It comes before anything else: a program a mod brings, the one an admin set for the library, or the one Coffer detected. **Reset to default** forgets your choice.
 
 Some games start through a small launcher that exits right away; for those, the play time is not accurate yet.
 

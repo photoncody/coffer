@@ -205,14 +205,12 @@ impl InstallJob {
 
         // 3. Install.
         let target = pick_target(&self.install_root, &game.summary.title);
-        let installer = match game.summary.kind {
-            GameKind::WindowsPortable | GameKind::LinuxPortable => None,
-            _ => detect::find_installer(extracted),
-        };
+        let installer =
+            detect::choose_installer(extracted, game.summary.kind, &game.installer).map_err(|e| anyhow!(e))?;
         match installer {
             Some(installer) => self.run_installer(&installer, &target).await?,
             None => {
-                if matches!(game.summary.kind, GameKind::WindowsSetup) {
+                if matches!(game.summary.kind, GameKind::WindowsSetup) && game.installer.is_default() {
                     tracing_warn(&format!(
                         "{}: tagged as an installer but none was found; installing as portable",
                         game.file_name
@@ -247,6 +245,8 @@ impl InstallJob {
             size_bytes: dir_size(&target),
             install_dir: target.clone(),
             launch,
+            admin_launch: game.launch_override.clone(),
+            user_launch: game.my_launch.clone(),
             installed_at: now(),
             last_played_at: None,
             play_seconds: 0,
@@ -262,18 +262,11 @@ impl InstallJob {
         if !platform::RUNS_WINDOWS_INSTALLERS {
             bail!("this game comes with a Windows installer, which can only run on Windows");
         }
-        let (program, args, message) = match (installer.kind, installer.silent_args(target)) {
-            (InstallerKind::Msi, Some(args)) => {
-                (PathBuf::from("msiexec.exe"), args, "Installing. Windows may ask for permission.".to_string())
-            }
-            (_, Some(args)) => {
-                (installer.path.clone(), args, "Installing. Windows may ask for permission.".to_string())
-            }
-            (_, None) => (
-                installer.path.clone(),
-                String::new(),
-                format!("Follow the installer, and choose this folder: {}", target.display()),
-            ),
+        let detect::InstallerCommand { program, args, interactive } = installer.command(target);
+        let message = if interactive {
+            format!("Follow the installer, and choose this folder: {}", target.display())
+        } else {
+            "Installing. Windows may ask for permission.".to_string()
         };
         self.report(Phase::Installing, 0, 0, Some(message));
         let working_dir = installer.path.parent().map(Path::to_path_buf);
@@ -370,6 +363,8 @@ mod tests {
             file_name: "g.zip".into(),
             install_dir: install.clone(),
             launch: None,
+            admin_launch: None,
+            user_launch: None,
             uninstaller: None,
             installed_at: 0,
             size_bytes: 0,
