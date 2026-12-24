@@ -14,6 +14,12 @@ pub struct ClientConfig {
     /// Folder games are installed into; `None` means `~/Games`.
     #[serde(default)]
     pub install_dir: Option<std::path::PathBuf>,
+    /// Install new versions of Coffer without asking.
+    #[serde(default)]
+    pub auto_update: bool,
+    /// The version of Coffer the user chose to install later.
+    #[serde(default)]
+    pub postponed_update: Option<String>,
 }
 
 impl ClientConfig {
@@ -29,5 +35,35 @@ impl ClientConfig {
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
+    }
+
+    /// Applies `change` once it is saved. If saving fails, nothing changes,
+    /// so a later save doesn't write it after all.
+    pub fn change(&mut self, path: &Path, change: impl FnOnce(&mut Self)) -> Result<()> {
+        let mut next = self.clone();
+        change(&mut next);
+        next.save(path)?;
+        *self = next;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_that_cannot_be_saved_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        let mut config = ClientConfig::default();
+        config.change(&path, |c| c.auto_update = true).unwrap();
+        assert!(config.auto_update && ClientConfig::load(&path).auto_update);
+
+        // The file can't be written.
+        let blocked = dir.path().join("blocked.json");
+        std::fs::create_dir_all(blocked.join("in the way")).unwrap();
+        config.change(&blocked, |c| c.auto_update = false).unwrap_err();
+        assert!(config.auto_update);
     }
 }

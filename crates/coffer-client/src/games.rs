@@ -64,10 +64,22 @@ impl GamesState {
         let mut jobs = self.jobs.lock().unwrap();
         jobs.retain(|_, j| !matches!(j.status.phase, Phase::Done | Phase::Failed | Phase::Cancelled));
     }
+
+    /// Whether closing every Coffer process now would interrupt something:
+    /// a game that is running, syncing, or being installed or changed.
+    pub fn work_in_progress(&self) -> bool {
+        let installing = self
+            .jobs
+            .lock()
+            .unwrap()
+            .values()
+            .any(|j| !matches!(j.status.phase, Phase::Done | Phase::Failed | Phase::Cancelled));
+        installing || self.busy.any()
+    }
 }
 
-/// Games that are running, or whose saves or mods are being changed, in
-/// any Coffer process on this PC. Each busy game holds a lock on a file in
+/// Games that are running, being installed, or whose saves or mods are being
+/// changed, in any Coffer process on this PC. Each busy game holds a lock on a file in
 /// `running/`; the operating system releases it when the process ends,
 /// even if it crashes, so a game is never left marked busy.
 pub struct BusyGames {
@@ -138,6 +150,25 @@ impl BusyGames {
         let Ok(file) = std::fs::File::options().write(true).open(self.lock_path(&key)) else { return false };
         matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
     }
+
+    /// Whether any game is busy, whichever server it is from.
+    pub fn any(&self) -> bool {
+        let held = self.held.lock().unwrap();
+        if !held.is_empty() {
+            return true;
+        }
+        let Ok(files) = std::fs::read_dir(&self.dir) else { return false };
+        files.flatten().any(|entry| {
+            let Ok(file) = std::fs::File::options().write(true).open(entry.path()) else { return false };
+            // As in `claim`: another process may only be looking.
+            (0..5).all(|attempt| {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+            })
+        })
+    }
 }
 
 /// Starts the worker that runs queued installs. Called once at startup.
@@ -155,7 +186,14 @@ pub fn start_worker<R: Runtime>(app: &AppHandle<R>) {
                 report(Phase::Cancelled, 0, 0, None);
                 continue;
             }
-            match job.run().await {
+            // Other Coffer processes can tell that this one is installing.
+            let server = job.server_url.clone();
+            let claimed = state.games.busy.claim(&server, id);
+            let result = job.run().await;
+            if claimed {
+                state.games.busy.release(&server, id);
+            }
+            match result {
                 Ok(record) => {
                     if let Err(e) = state.games.installed.update(|installed| installed.insert(record)).await {
                         report(Phase::Failed, 0, 0, Some(format!("{e:#}")));
@@ -750,9 +788,7 @@ pub async fn choose_install_dir<R: Runtime>(
     .map_err(|e| e.to_string())?;
     if let Some(folder) = picked {
         let path = folder.into_path().map_err(|e| e.to_string())?;
-        let mut inner = state.inner.lock().await;
-        inner.config.install_dir = Some(path);
-        inner.config.save(&state.config_path).map_err(|e| format!("{e:#}"))?;
+        state.save_config(|config| config.install_dir = Some(path)).await?;
     }
     Ok(settings(&state).await)
 }
@@ -790,5 +826,11 @@ mod tests {
         assert!(!b.is_busy("s", 1));
         assert!(b.claim("s", 1));
         assert!(a.is_busy("s", 1));
+        // `any` sees games other processes hold, too.
+        assert!(a.any() && b.any());
+        b.release("s", 1);
+        assert!(a.any());
+        b.release("s", 2);
+        assert!(!a.any() && !b.any());
     }
 }

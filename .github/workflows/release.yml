@@ -4,7 +4,11 @@ name: Release
 # - the Docker image is published as :0.2.0 and :0.2 (:latest is the newest
 #   build of main; CI publishes it on every push there);
 # - a draft GitHub release is created with the Windows installers and the
-#   standalone client .exe attached. Check it, then publish it.
+#   standalone client .exe attached. Check it, then publish it. Publishing
+#   offers the update to installed clients, through the attached latest.json.
+#
+# The files are signed for that with the TAURI_SIGNING_PRIVATE_KEY secret; see
+# "Update signing key" in docs/11-development.md.
 #
 # The version comes from the tag; scripts/set_version.py stamps it into the
 # workspace before anything is built.
@@ -78,6 +82,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build installers
         working-directory: crates/coffer-client
+        env:
+          # Lets this build update itself.
+          COFFER_RELEASE_BUILD: 1
         run: npx --yes @tauri-apps/cli@2 build --ci
       - name: Collect the files to release
         id: files
@@ -93,6 +100,23 @@ jobs:
           foreach ($name in $expected) {
             if (-not (Test-Path "release/$name")) { throw "missing release/$name (does the version in the file names match the tag?)" }
           }
+          # The bundler marks the program inside each installer with its kind;
+          # the standalone one must be unmarked, or it would update itself
+          # with an installer.
+          $program = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$PWD/release/$($expected[2])"))
+          if (-not $program.Contains("__TAURI_BUNDLE_TYPE_VAR_UNK")) { throw "the standalone program is marked as installed" }
+      - name: Sign the files for the updater
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw "the TAURI_SIGNING_PRIVATE_KEY secret is missing; see docs/11-development.md" }
+          $version = "${{ steps.version.outputs.version }}"
+          foreach ($file in Get-ChildItem release -File) {
+            npx --yes @tauri-apps/cli@2 signer sign --app-version $version $file.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signing $($file.Name) failed" }
+          }
+          python scripts/update_manifest.py $version release
       - uses: softprops/action-gh-release@v2
         if: env.PUBLISH == 'true'
         with:

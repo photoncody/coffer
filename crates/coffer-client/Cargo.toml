@@ -5,7 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+# Newer than the workspace: the updater plugin needs it.
+rust-version = "1.90"
 
 [lib]
 # A different name from the binary, or Windows builds clash on the .pdb file.
@@ -40,6 +41,7 @@ sevenz-rust2 = "0.28"
 sha2 = "0.10"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
 unrar = "0.5"
 zip = { version = "2", default-features = false, features = ["deflate", "deflate64", "bzip2", "lzma"] }
 

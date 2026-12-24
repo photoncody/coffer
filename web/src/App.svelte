@@ -22,6 +22,7 @@
   import QuestionDialog from './components/QuestionDialog.svelte';
   import { controller, pageChanged, startController } from './lib/controller.svelte';
   import { followClientQuestions } from './lib/questions.svelte';
+  import { downloadPercent, followUpdates, installUpdate, offerUpdate, updates } from './lib/updates.svelte';
 
   // The status window of a game started from Steam shows only that.
   const steamLaunch = isTauri && getCurrentWindow().label === 'steam-launch';
@@ -61,7 +62,10 @@
     if (steamLaunch) return;
     loadSession();
     startController();
-    if (isTauri) followClientQuestions();
+    if (isTauri) {
+      followClientQuestions();
+      followUpdates();
+    }
   });
 
   $effect(() => {
@@ -145,6 +149,13 @@
           </a>
         {/if}
         <div class="spacer"></div>
+        {#if updates.status?.phase === 'available'}
+          <button class="btn small update" type="button" onclick={offerUpdate}>Update available</button>
+        {:else if updates.status?.phase === 'ready'}
+          <button class="btn small update" type="button" onclick={installUpdate}>Restart to update</button>
+        {:else if updates.status?.phase === 'downloading'}
+          <span class="muted small update">Updating{downloadPercent(updates.status)}</span>
+        {/if}
         <div class="user">
           <span class="muted small" title={session.me.email ?? ''}>
             {displayName(session.me)}
@@ -301,6 +312,14 @@
     max-width: 280px;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .update {
+    white-space: nowrap;
+  }
+
+  button.update {
+    color: var(--accent-strong);
   }
 
   .user {

@@ -16,6 +16,24 @@ Each [release](https://github.com/photoncody/coffer/releases) has three download
 
 All three are the same client; its settings live in your user profile either way.
 
+## Updates
+
+When Coffer starts, and every few hours while it is open, it looks for a new version on GitHub. When there is one, it asks:
+
+- **Update now**: Coffer closes, installs the update and starts again.
+- **Update automatically**: from now on, new versions download in the background and are installed when you close Coffer. To install one sooner, choose **Restart to update** in the top bar.
+- **Later**: Coffer doesn't ask about this version again. **Update available** stays in the top bar.
+
+Change this at any time under **Settings → Updates**, where you can also look for a new version yourself and read what's new.
+
+Good to know:
+
+- Coffer never updates while a game is running, syncing its saves or being installed, including games started from Steam.
+- Each kind of download updates itself the same way it was installed. For the `.msi`, Windows asks for permission each time. The standalone `.exe` replaces itself, so it needs to be in a folder you can write to; its file name stays the same, with the old version number in it.
+- Every update is signed, and Coffer refuses one that isn't signed with Coffer's own key.
+- Only the client updates itself. Update your server as usual, by pulling the new Docker image.
+- Version 0.1.7 and older can't update themselves: install a newer version by hand once.
+
 ## Connect to your server
 
 1. Start Coffer, enter your server's address (`COFFER_BASE_URL`) and a name for this computer, and choose **Connect**.
@@ -103,6 +121,7 @@ In the client, choose **Disconnect**. Or, from any browser, open **Devices** and
 
 ## Troubleshooting
 
+- **"Coffer couldn't look for updates"**: the PC can't reach github.com. Everything else keeps working; you can also download new versions from the [releases page](https://github.com/photoncody/coffer/releases) on another device.
 - **"The installer stopped with error code …"**: the game's own installer failed. Common causes are a declined Windows permission prompt, an antivirus blocking the installer, or a damaged archive. Try installing again (an interrupted download resumes where it stopped).
 - **"Not enough disk space"**: free up space or choose another install folder under **Settings**.
 - **The game doesn't start**: check **Launch options**. Some games need their redistributables (DirectX, Visual C++), which GOG installers usually include in a `__redist` folder.

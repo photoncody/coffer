@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::Shell::{
     FOLDERID_Public, FOLDERID_RoamingAppData, FOLDERID_Windows, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
     SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN, SW_SHOWNORMAL};
 
 fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
@@ -85,6 +85,11 @@ pub fn start(program: &Path, args: &str, working_dir: Option<&Path>) -> io::Resu
         return Err(io::Error::other("Windows did not return a process to wait for"));
     }
     Ok(Process(info.hProcess))
+}
+
+/// Whether Windows is shutting down or the user is signing out.
+pub fn shutting_down() -> bool {
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
 /// Free bytes on the disk holding `path` (or its nearest existing parent).
