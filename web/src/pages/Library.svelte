@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import Cover from '../components/Cover.svelte';
   import { api, errorMessage, isTauri } from '../lib/api';
-  import { isActive, local } from '../lib/client.svelte';
+  import { isActive, local, refreshInstalled } from '../lib/client.svelte';
   import { formatBytes } from '../lib/format';
   import { href } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
@@ -20,10 +20,9 @@
     localStorage.setItem('coffer.sort', sort);
   });
 
-  const shown = $derived.by(() => {
+  const matches = $derived.by(() => {
     const terms = search.toLowerCase().split(/\s+/).filter(Boolean);
     const list = games.filter((g) => {
-      if (show === 'installed' && !local.installed[g.id]) return false;
       const haystack = `${g.title} ${g.genres.join(' ')} ${g.release_year ?? ''}`.toLowerCase();
       return terms.every((t) => haystack.includes(t));
     });
@@ -35,12 +34,28 @@
     }[sort];
     return list.sort(by);
   });
+  const installedMatches = $derived(matches.filter((g) => local.installed[g.id]));
+  const shown = $derived(show === 'installed' ? installedMatches : matches);
+
+  /** Switches the view by hand; remembered until Coffer is closed. */
+  function choose(view: 'all' | 'installed') {
+    show = view;
+    sessionStorage.setItem('coffer.show', view);
+  }
 
   const totalSize = $derived(games.reduce((sum, g) => sum + g.size_bytes, 0));
 
   onMount(async () => {
     try {
-      games = await api<GameSummary[]>('GET', '/games');
+      // Both lists before showing anything, so the view doesn't change after it appears.
+      const [list] = await Promise.all([
+        api<GameSummary[]>('GET', '/games'),
+        isTauri ? refreshInstalled().catch(() => {}) : undefined,
+      ]);
+      games = list;
+      // Start on the installed games if there are any, unless "All games" was picked.
+      // Decided once: an install finishing while the page is open doesn't switch it.
+      if (sessionStorage.getItem('coffer.show') !== 'all' && games.some((g) => local.installed[g.id])) show = 'installed';
     } catch (e) {
       error = errorMessage(e);
     } finally {
@@ -58,11 +73,15 @@
   </div>
   <div class="spacer"></div>
   <input type="search" placeholder="Search titles and genres" bind:value={search} aria-label="Search the library" />
-  {#if isTauri}
-    <select bind:value={show} aria-label="Show">
-      <option value="all">All games</option>
-      <option value="installed">Installed</option>
-    </select>
+  {#if isTauri && games.length}
+    <div class="switch" role="group" aria-label="Show">
+      <button type="button" aria-pressed={show === 'installed'} onclick={() => choose('installed')}>
+        Installed <span class="count">{installedMatches.length}</span>
+      </button>
+      <button type="button" aria-pressed={show === 'all'} onclick={() => choose('all')}>
+        All games <span class="count">{matches.length}</span>
+      </button>
+    </div>
   {/if}
   <select bind:value={sort} aria-label="Sort by">
     <option value="title">Title</option>
@@ -91,7 +110,18 @@
     {/if}
   </div>
 {:else if shown.length === 0}
-  <p class="empty">{show === 'installed' && !search ? 'No games are installed on this computer yet.' : `No games match “${search}”.`}</p>
+  <div class="empty">
+    {#if show === 'installed'}
+      <p>{search ? `No installed games match “${search}”.` : 'No games are installed on this computer yet.'}</p>
+      {#if matches.length}
+        <button class="btn" type="button" onclick={() => choose('all')}>
+          {search ? `Show ${matches.length} in all games` : 'Show all games'}
+        </button>
+      {/if}
+    {:else}
+      <p>No games match “{search}”.</p>
+    {/if}
+  </div>
 {:else}
   <ul class="grid">
     {#each shown as game, i (game.id)}
@@ -129,6 +159,43 @@
 
   input[type='search'] {
     width: min(320px, 100%);
+  }
+
+  .switch {
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+
+  .switch button {
+    padding: 5px 12px;
+    font: inherit;
+    font-weight: 500;
+    white-space: nowrap;
+    color: var(--text-muted);
+    background: none;
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .switch button:hover {
+    color: var(--text);
+  }
+
+  .switch button[aria-pressed='true'] {
+    color: var(--accent-text);
+    background: var(--accent);
+  }
+
+  .count {
+    margin-left: 4px;
+    font-size: 0.85em;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.75;
   }
 
   .grid {

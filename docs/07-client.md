@@ -24,6 +24,12 @@ All three are the same client; its settings live in your user profile either way
 
 The client keeps a device token in Windows Credential Manager, so you won't need to sign in again. If the browser doesn't open, open `<server>/pair` on any device where you're signed in and type the code.
 
+## Browsing the library
+
+If any games are installed on this computer, the library opens on **Installed**; otherwise it opens on **All games**, everything on the server that you can see. Switch between the two with the buttons above the games. Coffer keeps your choice until you close it.
+
+The numbers on the buttons count the games in each view. While you search, they count the matches, so you can tell when a game you're looking for is on the server but not installed.
+
 ## Installing a game
 
 Open a game and choose **Install**. The client then:
