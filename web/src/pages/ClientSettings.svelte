@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
+  import UpdateSettings from '../components/UpdateSettings.svelte';
   import { errorMessage } from '../lib/api';
   import { addToSteam, local, refreshSteam, type ClientSettings } from '../lib/client.svelte';
   import { controllerEnabled, setControllerEnabled } from '../lib/controller.svelte';
@@ -121,10 +122,11 @@
       Xbox controllers and most others, while the Coffer window is in front. Typing still needs a keyboard.
     </p>
   </div>
+  <UpdateSettings />
   <div class="card stack">
     <h3>Server</h3>
     <p><code>{session.client?.server_url}</code> as <strong>{session.client?.device_name}</strong></p>
-    <p class="muted small">Coffer client {session.client?.version}. To connect to another server, choose Disconnect at the top right.</p>
+    <p class="muted small">To connect to another server, choose Disconnect at the top right.</p>
   </div>
   {#if error}<div class="alert">{error}</div>{/if}
 </div>

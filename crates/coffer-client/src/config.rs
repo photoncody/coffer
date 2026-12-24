@@ -14,6 +14,12 @@ pub struct ClientConfig {
     /// Folder games are installed into; `None` means `~/Games`.
     #[serde(default)]
     pub install_dir: Option<std::path::PathBuf>,
+    /// Install new versions of Coffer without asking.
+    #[serde(default)]
+    pub auto_update: bool,
+    /// The version of Coffer the user chose to install later.
+    #[serde(default)]
+    pub postponed_update: Option<String>,
 }
 
 impl ClientConfig {

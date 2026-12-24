@@ -61,6 +61,13 @@ impl ClientState {
         })
     }
 
+    /// Changes the settings and saves them.
+    pub(crate) async fn save_config(&self, change: impl FnOnce(&mut ClientConfig)) -> CommandResult<()> {
+        let mut inner = self.inner.lock().await;
+        change(&mut inner.config);
+        inner.config.save(&self.config_path).map_err(|e| format!("Cannot save settings: {e}"))
+    }
+
     /// The server URL and token, when connected.
     pub(crate) async fn connection(&self) -> Option<(String, String)> {
         let inner = self.inner.lock().await;

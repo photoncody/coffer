@@ -18,7 +18,7 @@ Point Coffer at the folder where you keep your GOG (and similar) game archives. 
 - **Separate users from day one.** Each user has their own devices, and (soon) their own saves. Admins can limit which games a user sees.
 - **Reverse-proxy friendly.** Works behind Nginx Proxy Manager, Traefik and others, on its own subdomain or a sub-path, or with no proxy at all.
 - **One small container.** A single ~35 MB image with an embedded database. Configured entirely with environment variables.
-- **Windows client** (Tauri) that pairs with your account through the browser, then installs games for you: resumable downloads, `.zip`/`.7z`/`.rar` unpacking, silent GOG (Inno Setup), NSIS and MSI installs, one-click Play and Uninstall, and navigation with a game controller. Built so a Linux client can follow.
+- **Windows client** (Tauri) that pairs with your account through the browser, then installs games for you: resumable downloads, `.zip`/`.7z`/`.rar` unpacking, silent GOG (Inno Setup), NSIS and MSI installs, one-click Play and Uninstall, navigation with a game controller, and signed updates that install themselves if you want. Built so a Linux client can follow.
 
 ## Quick start
 

@@ -19,6 +19,7 @@ mod savesync;
 mod secrets;
 pub mod steam;
 mod steamcmd;
+mod updates;
 
 use tauri::Manager;
 
@@ -27,8 +28,10 @@ pub fn run() {
     let steam_launch = steam::launch_key(std::env::args());
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let state = commands::ClientState::load(app.handle())?;
+            app.manage(updates::Updates::new(state.inner.blocking_lock().config.auto_update));
             app.manage(state);
             app.manage(dialogs::Questions::default());
             if let Some(key) = steam_launch.clone() {
@@ -40,6 +43,7 @@ pub fn run() {
                 tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.build()?;
             }
             games::start_worker(app.handle());
+            updates::start(app.handle());
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 steamcmd::tidy_if_closed(&handle.state::<commands::ClientState>()).await;
@@ -88,7 +92,18 @@ pub fn run() {
             steamcmd::add_to_steam,
             steamcmd::remove_from_steam,
             steamcmd::steam_launch_status,
+            updates::update_status,
+            updates::check_for_updates,
+            updates::install_update,
+            updates::set_auto_update,
+            updates::postpone_update,
+            updates::open_release_page,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Coffer");
+        .build(tauri::generate_context!())
+        .expect("error while running Coffer")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                updates::on_exit(app);
+            }
+        });
 }

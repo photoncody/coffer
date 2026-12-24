@@ -29,6 +29,12 @@ pub fn keep_awake(_reason: &str) -> Option<KeepAwake> {
     None
 }
 
+/// Whether the computer is shutting down or the user is signing out. Only
+/// checked on Windows so far.
+pub fn shutting_down() -> bool {
+    false
+}
+
 /// Not implemented outside Windows yet; the disk-space check is skipped.
 pub fn free_space(_path: &Path) -> Option<u64> {
     None
