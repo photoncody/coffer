@@ -78,6 +78,9 @@ enum Phase {
     /// Downloaded: installed when Coffer restarts or closes.
     Ready,
     Installing,
+    /// Installed, but the new version didn't start, so this is still the
+    /// old one. Nothing is left to do until Coffer starts again.
+    Installed,
 }
 
 /// What the page shows, sent as an `update-status` event when it changes.
@@ -159,7 +162,7 @@ async fn background_check<R: Runtime>(app: &AppHandle<R>) -> CommandResult<()> {
     let updates = app.state::<Updates>();
     let _working = updates.working.lock().await;
     check(app, &updates).await?;
-    let Some(version) = updates.locked().status.version.clone() else { return Ok(()) };
+    let Some(version) = updates.locked().update.as_ref().map(|update| update.version.clone()) else { return Ok(()) };
     if updates.auto() {
         return download_for_later(app, &updates).await;
     }
@@ -172,6 +175,11 @@ async fn background_check<R: Runtime>(app: &AppHandle<R>) -> CommandResult<()> {
 
 /// Looks for a newer version. Call with `working` held.
 async fn check<R: Runtime>(app: &AppHandle<R>, updates: &Updates) -> CommandResult<()> {
+    // This process still has the old version, so it would find the same
+    // update again.
+    if updates.locked().status.phase == Phase::Installed {
+        return Ok(());
+    }
     updates.change(app, |inner| inner.status.checking = true);
     let found = find(app).await;
     updates.change(app, |inner| {
@@ -211,6 +219,9 @@ async fn find<R: Runtime>(app: &AppHandle<R>) -> tauri_plugin_updater::Result<Op
         .configure_client(|client| {
             client.connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(30))
         })
+        // By default the plugin hides the window before it starts the
+        // installer. If that fails, Coffer would keep running unseen.
+        .on_before_exit(|| {})
         .build()?
         .check()
         .await
@@ -276,6 +287,15 @@ fn discard(inner: &mut Inner) {
     }
 }
 
+/// The update is in place, but this process goes on. Forgets the download,
+/// so closing Coffer doesn't install it again.
+fn installed(inner: &mut Inner) {
+    inner.package = None;
+    inner.update = None;
+    inner.status.phase = Phase::Installed;
+    inner.status.ask = false;
+}
+
 /// Installs the downloaded update. On success Coffer exits, and starts
 /// again if `restart`. Refused while a game would be interrupted.
 fn install<R: Runtime>(app: &AppHandle<R>, restart: bool) -> CommandResult<()> {
@@ -286,6 +306,8 @@ fn install<R: Runtime>(app: &AppHandle<R>, restart: bool) -> CommandResult<()> {
                     is done, or close Coffer then."
             .into());
     }
+    // Read before the swap: Linux follows the program to its new name.
+    let exe = std::env::current_exe().map_err(|e| format!("Coffer can't tell where its own program is: {e}"))?;
     let (update, package) = {
         let mut inner = updates.locked();
         let update = inner.update.clone().ok_or("There is no update to install.")?;
@@ -298,17 +320,25 @@ fn install<R: Runtime>(app: &AppHandle<R>, restart: bool) -> CommandResult<()> {
         Kind::Nsis | Kind::Msi => {
             update.restart_after_install(restart).install(&package).map_err(|e| format!("The update didn't start: {e}"))
         }
-        Kind::Standalone => replace_self(&package, restart),
+        Kind::Standalone => swap_program(&exe, &package).map_err(|e| {
+            format!("Coffer couldn't replace {}: {e}. Download the new version and replace it yourself.", exe.display())
+        }),
     };
-    match &result {
-        Ok(()) if restart => app.exit(0),
-        Ok(()) => {}
-        Err(_) => updates.change(app, |inner| {
+    if result.is_err() {
+        updates.change(app, |inner| {
             inner.package = Some(package);
             inner.status.phase = Phase::Ready;
-        }),
+        });
+        return result;
     }
-    result
+    if restart {
+        if let Err(e) = std::process::Command::new(&exe).spawn() {
+            updates.change(app, installed);
+            return Err(format!("Coffer is updated, but didn't start again: {e}. Close it and start it yourself."));
+        }
+        app.exit(0);
+    }
+    Ok(())
 }
 
 /// Coffer is closing: installs an update that is ready, without starting
@@ -320,19 +350,6 @@ pub fn on_exit<R: Runtime>(app: &AppHandle<R>) {
         // It is found again the next time Coffer runs.
         let _ = install(app, false);
     }
-}
-
-fn replace_self(program: &[u8], restart: bool) -> CommandResult<()> {
-    let exe = std::env::current_exe().map_err(|e| format!("Coffer can't tell where its own program is: {e}"))?;
-    swap_program(&exe, program).map_err(|e| {
-        format!("Coffer couldn't replace {}: {e}. Download the new version and replace it yourself.", exe.display())
-    })?;
-    if restart {
-        std::process::Command::new(&exe)
-            .spawn()
-            .map_err(|e| format!("Coffer is updated, but didn't start again: {e}. Start it yourself."))?;
-    }
-    Ok(())
 }
 
 fn beside(exe: &Path, suffix: &str) -> PathBuf {

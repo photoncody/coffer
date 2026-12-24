@@ -13,7 +13,7 @@ export interface UpdateStatus {
   /** Install updates without asking. */
   auto: boolean;
   checking: boolean;
-  phase: 'unknown' | 'current' | 'available' | 'downloading' | 'ready' | 'installing';
+  phase: 'unknown' | 'current' | 'available' | 'downloading' | 'ready' | 'installing' | 'installed';
   /** The new version, from `available` on. */
   version: string | null;
   done: number;
@@ -76,7 +76,7 @@ export async function setAutoUpdate(on: boolean) {
 }
 
 async function showProblem(e: unknown) {
-  await choose(errorMessage(e), ['OK'], "Coffer isn't updated yet");
+  await choose(errorMessage(e), ['OK'], 'Updating Coffer');
 }
 
 export function downloadPercent(status: UpdateStatus): string {

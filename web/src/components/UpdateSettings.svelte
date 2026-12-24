@@ -41,6 +41,8 @@
         Downloading Coffer {status.version}{downloadPercent(status)}
       {:else if status.phase === 'installing'}
         Installing Coffer {status.version}…
+      {:else if status.phase === 'installed'}
+        Coffer {status.version} is installed. Close Coffer and start it again to use it.
       {:else if status.phase === 'ready'}
         Coffer {status.version} is ready. It is installed when you restart or close Coffer.
       {:else if status.phase === 'available'}
@@ -53,14 +55,18 @@
     </p>
     <div class="row">
       {#if hasUpdate}
-        <button class="btn primary" type="button" onclick={installUpdate} disabled={busy}>
-          {status.phase === 'ready' ? 'Restart to update' : 'Update now'}
-        </button>
+        {#if status.phase !== 'installed'}
+          <button class="btn primary" type="button" onclick={installUpdate} disabled={busy}>
+            {status.phase === 'ready' ? 'Restart to update' : 'Update now'}
+          </button>
+        {/if}
         <button class="btn" type="button" onclick={() => run(() => invoke('open_release_page'))}>What's new</button>
       {/if}
-      <button class="btn" type="button" onclick={() => run(() => invoke('check_for_updates'))} disabled={busy}>
-        {status.checking ? 'Checking…' : 'Check for updates'}
-      </button>
+      {#if status.phase !== 'installed'}
+        <button class="btn" type="button" onclick={() => run(() => invoke('check_for_updates'))} disabled={busy}>
+          {status.checking ? 'Checking…' : 'Check for updates'}
+        </button>
+      {/if}
     </div>
     <label class="row">
       <input type="checkbox" checked={status.auto} onchange={(e) => toggle(e.currentTarget)} />

@@ -788,9 +788,7 @@ pub async fn choose_install_dir<R: Runtime>(
     .map_err(|e| e.to_string())?;
     if let Some(folder) = picked {
         let path = folder.into_path().map_err(|e| e.to_string())?;
-        let mut inner = state.inner.lock().await;
-        inner.config.install_dir = Some(path);
-        inner.config.save(&state.config_path).map_err(|e| format!("{e:#}"))?;
+        state.save_config(|config| config.install_dir = Some(path)).await?;
     }
     Ok(settings(&state).await)
 }
