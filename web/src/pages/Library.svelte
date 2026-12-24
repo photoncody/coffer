@@ -191,11 +191,6 @@
     background: var(--accent);
   }
 
-  .switch button:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-  }
-
   .count {
     margin-left: 4px;
     font-size: 0.85em;
