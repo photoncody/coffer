@@ -1,18 +1,21 @@
 <script lang="ts">
   import { api, errorMessage } from '../lib/api';
-  import type { GameDetail, InstallerMode, InstallerType } from '../lib/types';
+  import type { GameDetail, InstallerMode, InstallerStep, InstallerType } from '../lib/types';
 
   // Admins only: how the client installs the game and which program starts it.
   let { game, onsaved }: { game: GameDetail; onsaved: (game: GameDetail) => void } = $props();
+
+  type Step = { path: string; type: InstallerType; args: string };
+  const blank = (): Step => ({ path: '', type: 'auto', args: '' });
 
   let editing = $state(false);
   let busy = $state(false);
   let error = $state('');
 
   let mode = $state<InstallerMode>('auto');
-  let path = $state('');
-  let type = $state<InstallerType>('auto');
-  let installerArgs = $state('');
+  // The installers to run. The first is the game's own; detecting
+  // automatically uses only its type and arguments.
+  let steps = $state<Step[]>([blank()]);
   let exe = $state('');
   let launchArgs = $state('');
   let workingDir = $state('');
@@ -20,7 +23,7 @@
   const modeLabel: Record<InstallerMode, string> = {
     auto: 'Detect automatically',
     portable: 'No installer: copy the files (portable)',
-    file: 'Run this file',
+    file: 'Run these files, in order',
   };
   const typeLabel: Record<InstallerType, string> = {
     auto: 'Detect from the file',
@@ -36,9 +39,8 @@
 
   function start() {
     mode = game.installer.mode;
-    path = game.installer.path ?? '';
-    type = game.installer.type;
-    installerArgs = game.installer.args ?? '';
+    const { path, type, args, then } = game.installer;
+    steps = [{ path, type, args }, ...(then ?? [])].map((s) => ({ path: s.path ?? '', type: s.type, args: s.args ?? '' }));
     exe = game.launch_override?.exe ?? '';
     launchArgs = game.launch_override?.args ?? '';
     workingDir = game.launch_override?.working_dir ?? '';
@@ -51,9 +53,12 @@
     busy = true;
     error = '';
     try {
+      const [first = blank(), ...rest] = steps;
+      const then: InstallerStep[] =
+        mode === 'file' ? rest.map((s) => ({ path: s.path, type: s.type, args: s.args || null })) : [];
       onsaved(
         await api<GameDetail>('PUT', `/admin/games/${game.id}/install-options`, {
-          installer: { mode, path: mode === 'file' ? path : null, type, args: installerArgs || null },
+          installer: { mode, path: mode === 'file' ? first.path : null, type: first.type, args: first.args || null, then },
           launch: exe.trim() ? { exe, args: launchArgs, working_dir: workingDir } : null,
         }),
       );
@@ -65,16 +70,39 @@
     }
   }
 
+  function move(index: number, by: number) {
+    const [step] = steps.splice(index, 1);
+    if (step) steps.splice(index + by, 0, step);
+  }
+
   function clearAll() {
     mode = 'auto';
-    path = '';
-    type = 'auto';
-    installerArgs = '';
+    steps = [blank()];
     exe = '';
     launchArgs = '';
     workingDir = '';
   }
 </script>
+
+{#snippet settings(step: { type: InstallerType; args: string | null })}
+  {#if step.type !== 'auto'}· {typeLabel[step.type]}{/if}
+  {#if step.args}· arguments <code>{step.args}</code>{/if}
+{/snippet}
+
+{#snippet typeAndArgs(step: Step)}
+  <div class="grid">
+    <label class="field">
+      Installer type
+      <select bind:value={step.type}>
+        {#each Object.entries(typeLabel) as [value, label] (value)}<option {value}>{label}</option>{/each}
+      </select>
+    </label>
+    <label class="field">
+      Arguments (optional)
+      <input type="text" bind:value={step.args} maxlength="1000" placeholder={'e.g. /S /D={dir}'} />
+    </label>
+  </div>
+{/snippet}
 
 <div class="card stack">
   <div class="row">
@@ -90,9 +118,16 @@
         <tr>
           <th>Installer</th>
           <td>
-            {modeLabel[game.installer.mode]}{#if game.installer.mode === 'file'}: <code>{game.installer.path}</code>{/if}
-            {#if game.installer.mode !== 'portable' && game.installer.type !== 'auto'}· {typeLabel[game.installer.type]}{/if}
-            {#if game.installer.args}· arguments <code>{game.installer.args}</code>{/if}
+            {#if game.installer.mode === 'file'}
+              <ol class="files">
+                {#each [{ ...game.installer, path: game.installer.path ?? '' }, ...(game.installer.then ?? [])] as step, i (i)}
+                  <li><code>{step.path}</code> {@render settings(step)}</li>
+                {/each}
+              </ol>
+            {:else}
+              {modeLabel[game.installer.mode]}
+              {#if game.installer.mode === 'auto'}{@render settings(game.installer)}{/if}
+            {/if}
           </td>
         </tr>
         <tr>
@@ -118,27 +153,43 @@
           {#each Object.entries(modeLabel) as [value, label] (value)}<option {value}>{label}</option>{/each}
         </select>
       </label>
-      {#if mode === 'file'}
-        <label class="field">
-          Path inside the archive
-          <input type="text" bind:value={path} required placeholder="e.g. Game/install_game.exe" />
-        </label>
+      {#if mode === 'auto'}
+        <p class="muted small">
+          Coffer looks for the game's installer, then for patches, add-ons and mods to install after it. The settings
+          below are for the game's own installer.
+        </p>
+        {#if steps[0]}{@render typeAndArgs(steps[0])}{/if}
+      {:else if mode === 'file'}
+        <p class="muted small">Coffer runs exactly these files from top to bottom: the game first, then patches and mods.</p>
+        {#each steps as step, i (step)}
+          <fieldset class="step stack">
+            <legend>{i + 1}. {i === 0 ? 'The game' : 'Then'}</legend>
+            <label class="field">
+              Path inside the archive
+              <input
+                type="text"
+                bind:value={step.path}
+                required
+                placeholder={i === 0 ? 'e.g. Game/setup.exe' : 'e.g. Patches/patch_1.1.exe'}
+              />
+            </label>
+            {@render typeAndArgs(step)}
+            {#if steps.length > 1}
+              <div class="row">
+                <button class="btn small" type="button" disabled={i === 0} aria-label={`Move file ${i + 1} up`} onclick={() => move(i, -1)}>Move up</button>
+                <button class="btn small" type="button" disabled={i === steps.length - 1} aria-label={`Move file ${i + 1} down`} onclick={() => move(i, 1)}>Move down</button>
+                <button class="btn small" type="button" aria-label={`Remove file ${i + 1}`} onclick={() => steps.splice(i, 1)}>Remove</button>
+              </div>
+            {/if}
+          </fieldset>
+        {/each}
+        <div class="row">
+          <button class="btn small" type="button" disabled={steps.length > 30} onclick={() => steps.push(blank())}>Add another file</button>
+        </div>
       {/if}
       {#if mode !== 'portable'}
-        <div class="grid">
-          <label class="field">
-            Installer type
-            <select bind:value={type}>
-              {#each Object.entries(typeLabel) as [value, label] (value)}<option {value}>{label}</option>{/each}
-            </select>
-          </label>
-          <label class="field">
-            Arguments (optional, replace Coffer's)
-            <input type="text" bind:value={installerArgs} maxlength="1000" placeholder={'e.g. /S /D={dir}'} />
-          </label>
-        </div>
         <p class="muted small">
-          <code>{'{dir}'}</code> is replaced by the game's install folder. For an .msi, Coffer still passes
+          Arguments replace the ones Coffer uses; <code>{'{dir}'}</code> is replaced by the game's install folder. For an .msi, Coffer still passes
           <code>/i "package"</code> first.
         </p>
       {/if}
@@ -200,9 +251,26 @@
     border-bottom: none;
   }
 
+  .files {
+    margin: 0;
+    padding-left: 20px;
+  }
+
+  .step {
+    margin: 0;
+    padding: 12px 16px 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .step legend {
+    padding: 0 6px;
+    font-weight: 600;
+  }
+
   .grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 12px;
   }
 

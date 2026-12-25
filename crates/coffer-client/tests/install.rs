@@ -35,10 +35,13 @@ fn portable_zip() -> Vec<u8> {
 }
 
 async fn server() -> Server {
+    server_with("Tiny Game (W_P) (v1.0).zip", portable_zip()).await
+}
+
+async fn server_with(file_name: &str, archive_bytes: Vec<u8>) -> Server {
     let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let archive_bytes = portable_zip();
-    std::fs::write(library.path().join("Tiny Game (W_P) (v1.0).zip"), &archive_bytes).unwrap();
+    std::fs::write(library.path().join(file_name), &archive_bytes).unwrap();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -202,6 +205,61 @@ async fn an_installer_the_archive_lacks_fails_clearly() {
     let err = job(&server, game, root.path()).run().await.unwrap_err();
     assert!(err.to_string().contains("Tiny Game/setup.exe, is not in the archive"), "{err}");
     assert!(!root.path().join("Tiny Game").join("TinyGame.exe").exists());
+}
+
+/// Runs real programs, in the order an admin gave, through the same code as
+/// installers. Batch files stand in for them.
+#[cfg(windows)]
+#[tokio::test]
+async fn runs_the_installers_an_admin_listed_in_order() {
+    use coffer_core::api::InstallerStep;
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut w = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (path, script) in [
+            ("Game/setup.cmd", "mkdir %1\r\necho MZ> \"%~1\\TinyGame.exe\"\r\necho setup>> \"%~1\\log.txt\""),
+            ("Game/Patches/one.cmd", "echo one>> \"%~1\\log.txt\""),
+            ("Game/Patches/broken.cmd", "exit 7"),
+            ("Game/Mod/mod.cmd", "echo mod>> \"%~1\\log.txt\""),
+        ] {
+            w.start_file(path, opts).unwrap();
+            w.write_all(format!("@echo off\r\n{script}\r\n").as_bytes()).unwrap();
+        }
+        w.finish().unwrap();
+    }
+    let server = server_with("Tiny Game (W_S).zip", buf.into_inner()).await;
+    let args = Some("\"{dir}\"".to_string());
+    let step = |path: &str| InstallerStep { path: path.into(), args: args.clone(), ..Default::default() };
+    let install = async |then: Vec<InstallerStep>| {
+        let mut game = game(&server).await;
+        game.installer = InstallerOverride {
+            mode: InstallerMode::File,
+            path: Some("setup.cmd".into()),
+            args: args.clone(),
+            then,
+            ..Default::default()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let record = job(&server, game, root.path()).run().await.unwrap();
+        let log = std::fs::read_to_string(record.install_dir.join("log.txt")).unwrap();
+        let ran: Vec<String> = log.lines().map(|l| l.trim().to_string()).collect();
+        (record, ran)
+    };
+
+    // Not in alphabetical order, to tell it from the archive's.
+    let (record, ran) = install(vec![step("Mod/mod.cmd"), step("Patches/one.cmd")]).await;
+    assert_eq!(ran, ["setup", "mod", "one"]);
+    assert_eq!(record.setup.steps, ["setup.cmd", "Mod/mod.cmd", "Patches/one.cmd"]);
+    assert_eq!(record.setup.problem, None);
+    assert_eq!(record.launch.unwrap().exe, "TinyGame.exe");
+
+    // A failing patch stops the rest but keeps the game, and says so.
+    let (record, ran) = install(vec![step("Patches/broken.cmd"), step("Mod/mod.cmd")]).await;
+    assert_eq!(ran, ["setup"]);
+    let problem = record.setup.problem.unwrap();
+    assert!(problem.contains("Patches/broken.cmd") && problem.contains("error code 7"), "{problem}");
+    assert!(problem.contains("Not run after it: Mod/mod.cmd"), "{problem}");
 }
 
 #[tokio::test]

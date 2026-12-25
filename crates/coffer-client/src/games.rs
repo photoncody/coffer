@@ -363,6 +363,12 @@ pub struct InstalledView {
     running: bool,
     save_sync: crate::saves::sync::SyncState,
     mods: Vec<InstalledModView>,
+    /// The installers that ran, in order.
+    setup_steps: Vec<String>,
+    /// Installers in the archive that were left out.
+    setup_skipped: Vec<String>,
+    /// Why a patch, add-on or mod in the archive is missing.
+    setup_problem: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -403,6 +409,9 @@ pub async fn installed_games(state: State<'_, ClientState>) -> CommandResult<Vec
             last_played_at: g.last_played_at,
             play_seconds: g.play_seconds,
             save_sync: g.save_sync,
+            setup_steps: g.setup.steps,
+            setup_skipped: g.setup.skipped,
+            setup_problem: g.setup.problem,
             mods: g
                 .mods
                 .iter()

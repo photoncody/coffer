@@ -78,6 +78,12 @@ export interface InstalledGame {
   running: boolean;
   save_sync: SyncState;
   mods: InstalledMod[];
+  /** The installers that ran, in order; empty for a portable game. */
+  setup_steps: string[];
+  /** Installers in the archive that Coffer left out. */
+  setup_skipped: string[];
+  /** Why a patch, add-on or mod in the archive is missing. */
+  setup_problem: string | null;
 }
 
 export interface ClientSettings {

@@ -57,6 +57,7 @@ Open a game and choose **Install**. The client then:
 3. **Installs** it:
    - An archive with an **installer** inside (GOG's `setup_*.exe`, other Inno Setup or NSIS installers, or an `.msi`) is installed silently into its own folder. Windows usually asks for permission when the installer starts; that prompt is Windows', not Coffer's.
    - An installer Coffer doesn't recognise opens normally; the client tells you which folder to choose.
+   - **Patches, add-ons and mods** with their own installers in the same archive run after the game's, one at a time; the client shows which one is running. Windows may ask for permission for each. See [Several installers in one archive](06-library.md#several-installers-in-one-archive).
    - A **portable** game is moved into its folder.
 4. **Finds the program** that starts the game, from the `goggame-*.info` file GOG installers leave behind, or by looking at the game's executables.
 
@@ -111,7 +112,7 @@ Good to know:
 
 ## Uninstalling
 
-Choose **Uninstall** on the game's page. The game's own uninstaller runs (silently) if it has one, and then the rest of the folder is deleted. Saves stored inside the game folder are deleted with it.
+Choose **Uninstall** on the game's page. The game's own uninstaller runs (silently) if it has one, after those that its patches or mods added, and then the rest of the folder is deleted. Saves stored inside the game folder are deleted with it.
 
 As a safety measure, Coffer only deletes folders it installed itself: each one contains a `.coffer-install.json` file, and a folder without it is left alone.
 
@@ -123,5 +124,6 @@ In the client, choose **Disconnect**. Or, from any browser, open **Devices** and
 
 - **"Coffer couldn't look for updates"**: the PC can't reach github.com. Everything else keeps working; you can also download new versions from the [releases page](https://github.com/photoncody/coffer/releases) on another device.
 - **"The installer stopped with error code …"**: the game's own installer failed. Common causes are a declined Windows permission prompt, an antivirus blocking the installer, or a damaged archive. Try installing again (an interrupted download resumes where it stopped).
+- **"… was not installed" on the game's page**: a patch, add-on or mod in the archive failed. The game itself is installed, but whatever came after the failed one was not run. Uninstall the game and install it again to retry; if it keeps failing, an admin can [change which installers run](06-library.md#correcting-how-a-game-installs-and-starts).
 - **"Not enough disk space"**: free up space or choose another install folder under **Settings**.
 - **The game doesn't start**: check **Launch options**. Some games need their redistributables (DirectX, Visual C++), which GOG installers usually include in a `__redist` folder.

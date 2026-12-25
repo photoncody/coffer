@@ -44,6 +44,23 @@ pub struct InstalledGame {
     pub save_sync: crate::saves::sync::SyncState,
     #[serde(default)]
     pub mods: Vec<crate::mods::InstalledMod>,
+    #[serde(default)]
+    pub setup: SetupRecord,
+}
+
+/// How a game was installed. Empty for portable games and for games
+/// installed before this was recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetupRecord {
+    /// The installers that ran, in order, by their path in the archive.
+    pub steps: Vec<String>,
+    /// Installers in the archive that Coffer left out.
+    pub skipped: Vec<String>,
+    /// Why the installers after the game's own didn't all run.
+    pub problem: Option<String>,
+    /// Uninstallers that patches or mods added to the game's own.
+    pub extra_uninstallers: Vec<(String, InstallerKind)>,
 }
 
 /// Who chose the program that starts a game.
@@ -291,6 +308,7 @@ mod tests {
             play_seconds: 0,
             save_sync: Default::default(),
             mods: Vec::new(),
+            setup: Default::default(),
         }
     }
 

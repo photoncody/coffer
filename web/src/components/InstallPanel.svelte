@@ -188,6 +188,22 @@
         Version {game.version} is available (you have {installed.version}). Uninstall and install again to update.
       </div>
     {/if}
+    {#if installed.setup_problem}
+      <div class="alert small">
+        {installed.setup_problem} The game itself is installed; to try again, uninstall it and install it again.
+      </div>
+    {/if}
+    {#if installed.setup_steps.length > 1 || installed.setup_skipped.length}
+      <p class="muted small">
+        Installed with
+        {#each installed.setup_steps as step, i (i)}{i ? ', then ' : ''}<code>{step}</code>{/each}.
+        {#if installed.setup_skipped.length}
+          Also in the archive, but not run:
+          {#each installed.setup_skipped as other, i (i)}{i ? ', ' : ''}<code>{other}</code>{/each}.
+          An admin can add them under <strong>Install and launch</strong> on this page.
+        {/if}
+      </p>
+    {/if}
     {#if !installed.launch}
       <div class="alert small">Coffer couldn't tell which program starts this game. Choose it below.</div>
     {:else if installed.launch_skipped.length}
