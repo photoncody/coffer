@@ -44,6 +44,11 @@ const EXPANSION_WORDS: &[&str] = &["dlc", "dlcs", "addon", "addons", "expansion"
 const PATCH_WORDS: &[&str] =
     &["patch", "patches", "update", "updates", "upgrade", "hotfix", "hotfixes", "bugfix", "fix", "fixes"];
 const MOD_WORDS: &[&str] = &["mod", "mods", "modpack"];
+/// Folders named only this hold several installers, not one and its data.
+const COLLECTION_WORDS: &[&str] =
+    &["dlc", "dlcs", "addons", "expansions", "patches", "updates", "hotfixes", "fixes", "mods"];
+/// Folders that hold what the installer next to them needs.
+const DATA_WORDS: &[&str] = &["data", "files", "bin", "support", "tools", "resources"];
 const SETUP_WORDS: &[&str] = &["setup", "install", "installer"];
 /// Programs that only have "patch" or "update" in their name.
 const TOOL_WORDS: &[&str] = &["launcher", "loader", "manager", "editor", "viewer", "notes", "server"];
@@ -200,6 +205,27 @@ fn position(name: &str) -> (Option<u64>, &str) {
     if separated { (name[..digits].parse().ok(), after) } else { (None, name) }
 }
 
+/// Sorts what may be the game's installer by position. Numbering starts with
+/// the game, so a 1 goes before names without a number, and those before a 2:
+/// next to `2. Textures`, the game is in `Game`.
+fn game_rank(name: &str) -> u64 {
+    match position(name).0 {
+        Some(n) if n <= 1 => n,
+        Some(n) => n + 1,
+        None => 2,
+    }
+}
+
+/// Whether a folder is `Mods`, `2. Patches` or the like.
+fn is_collection(folder: &str) -> bool {
+    let words = words(folder);
+    !words.is_empty() && (words.iter().all(|w| is_any(w, COLLECTION_WORDS)) || words == ["add", "ons"])
+}
+
+fn folder_name(dir: &Path) -> String {
+    dir.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 /// An `.exe` or `.msi` in the archive.
 #[derive(Debug, Clone)]
 struct Candidate {
@@ -324,11 +350,17 @@ impl Archive {
         let (msis, exes): (Vec<_>, Vec<_>) = self.in_folder(dir).into_iter().partition(|c| c.msi);
         let staged = |c: &Candidate| self.stage(&c.stem).is_some();
         // The shortest name is the game; "setup_game_bonus_quest" an extra.
-        let named = exes.iter().filter(|c| c.starts_with_setup()).min_by_key(|c| {
-            (staged(c), position(&c.stem).0.unwrap_or(0), c.subject().len(), is_32bit(&c.stem), natural(&c.stem))
-        });
+        let named =
+            exes.iter().copied().filter(|c| c.starts_with_setup()).min_by_key(|c| {
+                (staged(c), game_rank(&c.stem), c.subject().len(), is_32bit(&c.stem), natural(&c.stem))
+            });
+        let msi = msis.into_iter().min_by_key(|c| (staged(c), game_rank(&c.stem), is_32bit(&c.stem), natural(&c.stem)));
         if let Some(found) = named {
-            return Some(found);
+            // `1_game.msi` comes before `2_setup_mod.exe`.
+            let numbered_first = |m: &&Candidate| {
+                !staged(m) && matches!((position(&m.stem).0, position(&found.stem).0), (Some(m), Some(f)) if m < f)
+            };
+            return msi.filter(numbered_first).or(Some(found));
         }
         if self.with_bins.contains(dir) {
             let plain: Vec<&Candidate> = exes.iter().copied().filter(|c| !staged(c)).collect();
@@ -339,7 +371,7 @@ impl Archive {
                 _ => {}
             }
         }
-        msis.into_iter().min_by_key(|c| (staged(c), is_32bit(&c.stem), natural(&c.stem)))
+        msi
     }
 
     /// The game's installer: next to the archive's other files or, when no
@@ -356,7 +388,7 @@ impl Archive {
         folders
             .into_iter()
             .filter_map(|f| self.main_in(&self.root.join(f)).map(|c| (f, c)))
-            .min_by_key(|(f, _)| (position(f).0.unwrap_or(0), !named_like_the_game(f), natural(f)))
+            .min_by_key(|(f, _)| (game_rank(f), !named_like_the_game(f), natural(f)))
             .map(|(_, c)| c)
     }
 
@@ -402,9 +434,11 @@ impl Archive {
 
     fn plan(&self, main: &Candidate) -> InstallPlan {
         let others = || self.candidates.iter().filter(|c| c.path != main.path);
-        // A setup.exe often just starts the .msi next to it.
+        // A setup.exe often just starts the .msi next to it, unless that has a
+        // number of its own.
         let started_by_exe = |c: &Candidate| {
             c.msi
+                && position(&c.stem).0.is_none()
                 && self.stage(&c.stem).is_none()
                 && self.in_folder(c.folder()).iter().any(|o| !o.msi && o.mentions_setup())
         };
@@ -413,12 +447,20 @@ impl Archive {
             .filter(|c| !started_by_exe(c))
             .filter_map(|c| self.follows(c, main).map(|stage| (c, stage)))
             .collect();
-        // What lies in folders below another step's installer is its data.
+        // Any of these that is left out below is listed as skipped.
+        let found: HashSet<&Path> = follow.iter().map(|(c, _)| c.path.as_path()).collect();
+        // What lies in folders below another step's installer is its data,
+        // but `Mods` can hold both `mod_setup.exe` and `Other Mod/setup.exe`.
         let folders: Vec<PathBuf> = follow.iter().map(|(c, _)| c.folder().to_path_buf()).collect();
         follow.retain(|(c, _)| {
-            !folders
-                .iter()
-                .any(|f| c.folder() != f && c.folder().starts_with(f) && *f != self.root && f != main.folder())
+            let is_data = words(&folder_name(c.folder())).iter().any(|w| is_any(w, DATA_WORDS));
+            !folders.iter().any(|f| {
+                c.folder() != f
+                    && c.folder().starts_with(f)
+                    && *f != self.root
+                    && f != main.folder()
+                    && (is_data || !is_collection(&folder_name(f)))
+            })
         });
         let numbered = main.position().is_some();
         follow.sort_by_cached_key(|(c, stage)| {
@@ -434,9 +476,13 @@ impl Archive {
 
         let runs: HashSet<&Path> = follow.iter().map(|(c, _)| c.path.as_path()).collect();
         let skipped = others()
-            .filter(|c| !runs.contains(c.path.as_path()) && c.folders().len() <= 1)
+            .filter(|c| !runs.contains(c.path.as_path()))
             .filter(|c| {
-                if c.msi {
+                if found.contains(c.path.as_path()) {
+                    true
+                } else if c.folders().len() > 1 {
+                    false
+                } else if c.msi {
                     main.msi && !started_by_exe(c)
                 } else {
                     c.mentions_setup() || self.stage(&c.stem) == Some(Stage::Patch)
@@ -675,6 +721,87 @@ mod tests {
             &["setup_witcher_1.31.exe", "setup_witcher_blood_and_wine_1.31.exe"],
             &["setup_witcher_german_1.31.exe"],
         );
+    }
+
+    #[test]
+    fn a_folder_of_several_installers() {
+        // Directly in the folder and in folders of their own.
+        check(
+            "X",
+            &[
+                ("setup.exe", INNO),
+                ("Mods/fast_travel_setup.exe", INNO),
+                ("Mods/Better Trees/setup.exe", NSIS),
+                ("Patches/patch_1.1.exe", INNO),
+                ("Patches/1.2/setup.exe", INNO),
+            ],
+            &[
+                "setup.exe",
+                "Patches/patch_1.1.exe",
+                "Patches/1.2/setup.exe",
+                "Mods/Better Trees/setup.exe",
+                "Mods/fast_travel_setup.exe",
+            ],
+            &[],
+        );
+        // What belongs to another installer is not run, but listed.
+        check(
+            "X",
+            &[
+                ("setup.exe", INNO),
+                ("Mods/setup.exe", INNO),
+                ("Mods/data/setup.exe", INNO),
+                ("Patch 1.1/patch.exe", INNO),
+                ("Patch 1.1/extra/tool.exe", NSIS),
+            ],
+            &["setup.exe", "Patch 1.1/patch.exe", "Mods/setup.exe"],
+            &["Mods/data/setup.exe", "Patch 1.1/extra/tool.exe"],
+        );
+        // So is another edition, however deep it is.
+        check(
+            "X",
+            &[("setup.exe", INNO), ("Mods/Trees/trees_x64.exe", INNO), ("Mods/Trees/trees_x86.exe", INNO)],
+            &["setup.exe", "Mods/Trees/trees_x64.exe"],
+            &["Mods/Trees/trees_x86.exe"],
+        );
+    }
+
+    #[test]
+    fn numbering_starts_with_the_game() {
+        // Something without a number doesn't take the game's place.
+        check(
+            "X",
+            &[
+                ("Bonus/setup.exe", INNO),
+                ("1. Game/setup.exe", INNO),
+                ("2. HD Textures/setup.exe", INNO),
+                ("3. Patch/patch.exe", INNO),
+            ],
+            &["1. Game/setup.exe", "2. HD Textures/setup.exe", "3. Patch/patch.exe"],
+            &["Bonus/setup.exe"],
+        );
+        check(
+            "X",
+            &[("setup_bonus.exe", INNO), ("01_setup_game.exe", INNO), ("02_install_textures.exe", INNO)],
+            &["01_setup_game.exe", "02_install_textures.exe"],
+            &["setup_bonus.exe"],
+        );
+        check(
+            "X",
+            &[("bonus.msi", b"m"), ("01_game.msi", b"m"), ("02_textures.msi", b"m")],
+            &["01_game.msi", "02_textures.msi"],
+            &["bonus.msi"],
+        );
+        // But a later number doesn't either.
+        check(
+            "X",
+            &[("2. HD Textures/setup.exe", INNO), ("Game/setup.exe", INNO)],
+            &["Game/setup.exe"],
+            &["2. HD Textures/setup.exe"],
+        );
+        // Both types of installer, either first.
+        check("X", &[("2_setup_mod.exe", INNO), ("1_game.msi", b"m")], &["1_game.msi", "2_setup_mod.exe"], &[]);
+        check("X", &[("1_setup.exe", INNO), ("2_textures.msi", b"m")], &["1_setup.exe", "2_textures.msi"], &[]);
     }
 
     #[test]

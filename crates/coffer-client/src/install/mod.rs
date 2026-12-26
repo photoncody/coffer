@@ -302,6 +302,7 @@ fn run_steps(
 ) -> Result<(SetupRecord, Uninstaller)> {
     let mut setup = SetupRecord { skipped: plan.skipped, ..Default::default() };
     let mut uninstaller = None;
+    let mut known = Vec::new();
     for (i, step) in plan.steps.iter().enumerate() {
         let result = run(i, step);
         if i == 0 {
@@ -310,8 +311,20 @@ fn run_steps(
                 bail!("the installer finished, but nothing was installed in {}", target.display());
             }
             // Before others add theirs.
-            uninstaller = detect::find_uninstallers(target).into_iter().next();
-        } else if let Err(e) = result {
+            known = detect::find_uninstallers(target);
+            uninstaller = known.first().cloned();
+            setup.steps.push(step.label.clone());
+            continue;
+        }
+        // In the order they appear, as names don't tell. A step that failed
+        // may have added one too.
+        for added in detect::find_uninstallers(target) {
+            if !known.contains(&added) {
+                known.push(added.clone());
+                setup.extra_uninstallers.push(added);
+            }
+        }
+        if let Err(e) = result {
             let rest: Vec<&str> = plan.steps[i + 1..].iter().map(|s| s.label.as_str()).collect();
             let mut problem = format!("{} was not installed: {e:#}.", step.label);
             if !rest.is_empty() {
@@ -321,10 +334,6 @@ fn run_steps(
             break;
         }
         setup.steps.push(step.label.clone());
-    }
-    if plan.steps.len() > 1 {
-        setup.extra_uninstallers =
-            detect::find_uninstallers(target).into_iter().filter(|u| Some(u) != uninstaller.as_ref()).collect();
     }
     Ok((setup, uninstaller))
 }
@@ -439,6 +448,33 @@ mod tests {
         // The game's own uninstaller, although the mod's sorts before it.
         assert_eq!(uninstaller, Some(("unins000.exe".into(), InstallerKind::Inno)));
         assert_eq!(setup.extra_uninstallers, [("Uninstall.exe".to_string(), InstallerKind::Nsis)]);
+    }
+
+    #[test]
+    fn extra_uninstallers_are_kept_in_install_order() {
+        // Each step's files; names that sort differently.
+        for (files, extra) in [
+            ([&["unins000.exe"][..], &["unins001.exe"], &["Uninstall.exe"]], ["unins001.exe", "Uninstall.exe"]),
+            ([&["unins000.exe"][..], &["uninstall.exe"], &["unins001.exe"]], ["uninstall.exe", "unins001.exe"]),
+            // The game's second one is not a patch's.
+            (
+                [&["unins000.exe", "uninst.exe"][..], &["uninstall.exe"], &["unins001.exe"]],
+                ["uninstall.exe", "unins001.exe"],
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (setup, own) = run_steps(plan(&["setup.exe", "a.exe", "b.exe"]), dir.path(), &mut |i, _| {
+                for file in files[i] {
+                    std::fs::write(dir.path().join(file), b"MZ")?;
+                }
+                // The last one fails after adding its uninstaller.
+                if i == 2 { bail!("no") } else { Ok(()) }
+            })
+            .unwrap();
+            assert_eq!(own.unwrap().0, "unins000.exe");
+            let names: Vec<_> = setup.extra_uninstallers.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, extra);
+        }
     }
 
     #[test]
