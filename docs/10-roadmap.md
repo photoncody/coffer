@@ -14,6 +14,7 @@ Coffer is built in stages. Each stage is usable on its own.
 - Download with resume and progress; check the size and free disk space.
 - Extract `.zip`, `.rar` and `.7z`.
 - Run GOG installers (Inno Setup) silently into a folder you choose; NSIS and MSI installers with their own silent options; fall back to the normal installer window for anything unknown.
+- Run several installers from one archive in order: the game, then its add-ons, patches and mods.
 - Find the game's executable from the `goggame-*.info` file GOG installers leave behind, or let you pick it.
 - Uninstall with the game's own uninstaller.
 

@@ -51,6 +51,7 @@ pub struct GameRow {
     pub installer_path: Option<String>,
     pub installer_type: String,
     pub installer_args: Option<String>,
+    pub installer_then: String,
     pub launch_exe: Option<String>,
     pub launch_args: String,
     pub launch_working_dir: String,
@@ -60,8 +61,8 @@ pub const GAME_COLUMNS: &str = "g.id, g.path, g.file_name, g.format, g.title, g.
     g.early_access, g.no_cache, g.size_bytes, g.present, g.added_at, g.metadata_status, g.metadata_locked, \
     g.igdb_id, g.meta_name, g.description, g.first_release_date, g.genres, g.developers, g.publishers, \
     g.igdb_url, g.cover_file, g.metadata_updated_at, g.save_manifest_name, g.save_custom_paths, \
-    g.installer_mode, g.installer_path, g.installer_type, g.installer_args, g.launch_exe, g.launch_args, \
-    g.launch_working_dir";
+    g.installer_mode, g.installer_path, g.installer_type, g.installer_args, g.installer_then, g.launch_exe, \
+    g.launch_args, g.launch_working_dir";
 
 fn installer_mode(s: &str) -> InstallerMode {
     match s {
@@ -142,6 +143,7 @@ impl GameRow {
                 path: self.installer_path.clone(),
                 kind: installer_type(&self.installer_type),
                 args: self.installer_args.clone(),
+                then: serde_json::from_str(&self.installer_then).unwrap_or_default(),
             },
             launch_override: self.launch_exe.as_ref().map(|exe| LaunchSpec {
                 exe: exe.clone(),
@@ -271,12 +273,13 @@ pub async fn set_install_options(
         .map_err(AppError::BadRequest)?;
     sqlx::query(
         "UPDATE games SET installer_mode = ?, installer_path = ?, installer_type = ?, installer_args = ?, \
-         launch_exe = ?, launch_args = ?, launch_working_dir = ? WHERE id = ?",
+         installer_then = ?, launch_exe = ?, launch_args = ?, launch_working_dir = ? WHERE id = ?",
     )
     .bind(installer_mode_str(installer.mode))
     .bind(&installer.path)
     .bind(installer_type_str(installer.kind))
     .bind(&installer.args)
+    .bind(serde_json::to_string(&installer.then).map_err(anyhow::Error::from)?)
     .bind(launch.as_ref().map(|l| l.exe.clone()))
     .bind(launch.as_ref().map(|l| l.args.clone()).unwrap_or_default())
     .bind(launch.as_ref().map(|l| l.working_dir.clone()).unwrap_or_default())

@@ -111,7 +111,7 @@ async fn admin_sets_installer_and_launcher() {
 
     // Defaults: detect everything.
     let (_, detail) = send(&s.app, player("p1", "GET", &format!("/api/v1/games/{id}"), None)).await;
-    assert_eq!(detail["installer"], json!({"mode": "auto", "path": null, "type": "auto", "args": null}));
+    assert_eq!(detail["installer"], json!({"mode": "auto", "path": null, "type": "auto", "args": null, "then": []}));
     assert_eq!(detail["launch_override"], Value::Null);
     assert_eq!(detail["my_launch"], Value::Null);
 
@@ -138,7 +138,7 @@ async fn admin_sets_installer_and_launcher() {
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert_eq!(
         detail["installer"],
-        json!({"mode": "file", "path": "Skyrim/install_skyrim.exe", "type": "nsis", "args": "/S /D={dir}"})
+        json!({"mode": "file", "path": "Skyrim/install_skyrim.exe", "type": "nsis", "args": "/S /D={dir}", "then": []})
     );
     assert_eq!(
         detail["launch_override"],
@@ -157,8 +157,40 @@ async fn admin_sets_installer_and_launcher() {
         "launch": {"exe": "  "},
     });
     let (_, detail) = send(&s.app, admin(&s, "PUT", &uri, body)).await;
-    assert_eq!(detail["installer"], json!({"mode": "portable", "path": null, "type": "auto", "args": null}));
+    assert_eq!(
+        detail["installer"],
+        json!({"mode": "portable", "path": null, "type": "auto", "args": null, "then": []})
+    );
     assert_eq!(detail["launch_override"], Value::Null);
+}
+
+#[tokio::test]
+async fn admin_sets_several_installers() {
+    let (s, state) = server().await;
+    let id = game_id(&state).await;
+    let uri = format!("/api/v1/admin/games/{id}/install-options");
+    let body = json!({"installer": {"mode": "file", "path": "setup.exe", "then": [
+        {"path": "Patches\\patch_1.1.exe"},
+        {"path": "Mod/setup.exe", "type": "interactive", "args": " /lang=en "},
+    ]}});
+    let (status, detail) = send(&s.app, admin(&s, "PUT", &uri, body)).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let then = json!([
+        {"path": "Patches/patch_1.1.exe", "type": "auto", "args": null},
+        {"path": "Mod/setup.exe", "type": "interactive", "args": "/lang=en"},
+    ]);
+    assert_eq!(detail["installer"]["then"], then);
+    // Players get them in the same order.
+    let (_, detail) = send(&s.app, player("p1", "GET", &format!("/api/v1/games/{id}"), None)).await;
+    assert_eq!(detail["installer"]["then"], then);
+
+    let bad = json!({"installer": {"mode": "file", "path": "setup.exe", "then": [{"path": "../x.exe"}]}});
+    assert_eq!(send(&s.app, admin(&s, "PUT", &uri, bad)).await.0, StatusCode::BAD_REQUEST);
+
+    // Back to automatic drops them.
+    let auto = json!({"installer": {"mode": "auto", "then": [{"path": "x.exe"}]}});
+    let (_, detail) = send(&s.app, admin(&s, "PUT", &uri, auto)).await;
+    assert_eq!(detail["installer"]["then"], json!([]));
 }
 
 #[tokio::test]

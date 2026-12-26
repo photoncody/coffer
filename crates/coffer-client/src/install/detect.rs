@@ -1,5 +1,6 @@
-//! Looking inside an extracted archive or an installed game: which
-//! installer to run, and which executable starts the game.
+//! Looking inside an extracted archive or an installed game: what kind of
+//! installer a file is, and which executable starts the game. Which
+//! installers to run is decided in [`super::plan`].
 //!
 //! Everything here works on plain folders and bytes, so it is tested on any
 //! platform.
@@ -7,8 +8,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use coffer_core::api::{InstallerMode, InstallerOverride, InstallerType, LaunchSpec, clean_relative_path};
-use coffer_core::filename::GameKind;
+use coffer_core::api::LaunchSpec;
 use serde::{Deserialize, Serialize};
 
 /// The kind of installer found in an archive.
@@ -111,81 +111,6 @@ pub fn content_root(dir: &Path) -> PathBuf {
 
 fn lower_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
-}
-
-/// Finds the installer in an extracted archive, if there is one: an `.msi`,
-/// or an `.exe` whose name starts with `setup` or `install`, or the only
-/// `.exe` next to `.bin` data files (GOG's layout).
-pub fn find_installer(extracted: &Path) -> Option<Installer> {
-    let root = content_root(extracted);
-    let files: Vec<PathBuf> = std::fs::read_dir(&root)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .map(|e| e.path())
-        .collect();
-    let with_ext = |ext: &str| -> Vec<&PathBuf> {
-        files.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))).collect()
-    };
-
-    let exes = with_ext("exe");
-    let named_setup = exes.iter().find(|p| {
-        let n = lower_name(p);
-        n.starts_with("setup") || n.starts_with("install")
-    });
-    let lone_exe_with_bins = (exes.len() == 1 && !with_ext("bin").is_empty()).then(|| exes[0]);
-
-    if let Some(path) = named_setup.copied().or(lone_exe_with_bins) {
-        return Some(Installer::new(path.clone(), sniff_exe(path)));
-    }
-    with_ext("msi").first().map(|p| Installer::new((*p).clone(), InstallerKind::Msi))
-}
-
-/// The installer to run for an extracted archive, following what an admin
-/// set for the game. `None` installs it as a portable game. Fails when the
-/// admin named a file that isn't in the archive.
-pub fn choose_installer(
-    extracted: &Path,
-    kind: GameKind,
-    over: &InstallerOverride,
-) -> Result<Option<Installer>, String> {
-    let found = match over.mode {
-        InstallerMode::Portable => return Ok(None),
-        InstallerMode::Auto => match kind {
-            GameKind::WindowsPortable | GameKind::LinuxPortable => return Ok(None),
-            _ => find_installer(extracted),
-        },
-        InstallerMode::File => {
-            let rel = over.path.as_deref().and_then(clean_relative_path).filter(|p| !p.is_empty());
-            let rel = rel.ok_or("The installer set for this game has no valid path. Ask an admin to fix it.")?;
-            // The path may include the archive's wrapper folder or not.
-            let path = [extracted.to_path_buf(), content_root(extracted)]
-                .iter()
-                .map(|base| base.join(&rel))
-                .find(|p| p.is_file())
-                .ok_or_else(|| {
-                    format!("The installer set for this game, {rel}, is not in the archive. Ask an admin to fix it.")
-                })?;
-            let kind = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("msi")) {
-                InstallerKind::Msi
-            } else {
-                sniff_exe(&path)
-            };
-            Some(Installer::new(path, kind))
-        }
-    };
-    Ok(found.map(|mut installer| {
-        // Interactive keeps the kind: an MSI still needs msiexec.
-        match over.kind {
-            InstallerType::Auto => {}
-            InstallerType::Inno => installer.kind = InstallerKind::Inno,
-            InstallerType::Nsis => installer.kind = InstallerKind::Nsis,
-            InstallerType::Msi => installer.kind = InstallerKind::Msi,
-            InstallerType::Interactive => installer.interactive = true,
-        }
-        installer.custom_args = over.args.clone().filter(|a| !a.trim().is_empty());
-        installer
-    }))
 }
 
 /// Tells Inno Setup and NSIS installers apart by text in the first few MB
@@ -324,26 +249,30 @@ pub fn executable_candidates(install_dir: &Path, title: &str) -> Vec<String> {
     found.into_iter().map(|(_, p)| p).collect()
 }
 
-/// The game's own uninstaller, if it has one.
-pub fn find_uninstaller(install_dir: &Path) -> Option<(String, InstallerKind)> {
-    let entries = std::fs::read_dir(install_dir).ok()?;
+/// The uninstallers in an install folder. A patch or mod with an installer
+/// of its own can leave one next to the game's.
+pub fn find_uninstallers(install_dir: &Path) -> Vec<(String, InstallerKind)> {
+    let Ok(entries) = std::fs::read_dir(install_dir) else { return Vec::new() };
     let mut names: Vec<String> = entries
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    names.into_iter().find_map(|name| {
-        let lower = name.to_lowercase();
-        // NSIS names first: "uninstall.exe" also starts with "unins".
-        if lower == "uninstall.exe" || lower == "uninst.exe" {
-            Some((name, InstallerKind::Nsis))
-        } else if lower.starts_with("unins") && lower.ends_with(".exe") {
-            Some((name, InstallerKind::Inno))
-        } else {
-            None
-        }
-    })
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let lower = name.to_lowercase();
+            // NSIS names first: "uninstall.exe" also starts with "unins".
+            if lower == "uninstall.exe" || lower == "uninst.exe" {
+                Some((name, InstallerKind::Nsis))
+            } else if lower.starts_with("unins") && lower.ends_with(".exe") {
+                Some((name, InstallerKind::Inno))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -362,40 +291,6 @@ mod tests {
         assert_eq!(sniff_bytes(&utf16), InstallerKind::Inno);
         assert_eq!(sniff_bytes(b"MZ....Nullsoft Install System v3.08"), InstallerKind::Nsis);
         assert_eq!(sniff_bytes(b"MZ plain program"), InstallerKind::Unknown);
-    }
-
-    #[test]
-    fn finds_gog_installer_inside_a_wrapper_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("Hollow Knight");
-        touch(&root.join("setup_hollow_knight_1.5.78_(64bit)_(12345).exe"), b"MZ Inno Setup");
-        touch(&root.join("setup_hollow_knight_1.5.78_(64bit)_(12345)-1.bin"), b"data");
-        let found = find_installer(dir.path()).unwrap();
-        assert_eq!(found.kind, InstallerKind::Inno);
-        assert!(lower_name(&found.path).starts_with("setup_hollow_knight"));
-    }
-
-    #[test]
-    fn lone_exe_with_bins_is_an_installer_but_a_portable_game_is_not() {
-        let dir = tempfile::tempdir().unwrap();
-        touch(&dir.path().join("game_installer_x.exe"), b"MZ Nullsoft");
-        touch(&dir.path().join("game_installer_x-1.bin"), b"d");
-        assert_eq!(find_installer(dir.path()).unwrap().kind, InstallerKind::Nsis);
-
-        let portable = tempfile::tempdir().unwrap();
-        touch(&portable.path().join("Celeste.exe"), b"MZ");
-        touch(&portable.path().join("Content/data.pak"), b"d");
-        assert!(find_installer(portable.path()).is_none());
-    }
-
-    #[test]
-    fn msi_is_found() {
-        let dir = tempfile::tempdir().unwrap();
-        touch(&dir.path().join("Game.msi"), b"msi");
-        let found = find_installer(dir.path()).unwrap();
-        assert_eq!(found.kind, InstallerKind::Msi);
-        let args = found.silent_args(Path::new("D:/Games/Game")).unwrap();
-        assert!(args.starts_with("/i \"") && args.contains("/qn") && args.contains("TARGETDIR=\"D:/Games/Game\""));
     }
 
     #[test]
@@ -448,59 +343,6 @@ mod tests {
     }
 
     #[test]
-    fn admin_chooses_the_installer() {
-        use coffer_core::api::{InstallerMode, InstallerOverride, InstallerType};
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("Wrapper");
-        touch(&root.join("setup.exe"), b"MZ Inno Setup");
-        touch(&root.join("Game/install_game.exe"), b"MZ Nullsoft");
-        touch(&root.join("Game/data.bin"), b"d");
-        let auto = InstallerOverride::default();
-
-        // Automatic: the setup.exe; nothing for a game tagged portable.
-        let found = choose_installer(dir.path(), GameKind::Unknown, &auto).unwrap().unwrap();
-        assert_eq!(lower_name(&found.path), "setup.exe");
-        assert!(choose_installer(dir.path(), GameKind::WindowsPortable, &auto).unwrap().is_none());
-
-        // Portable, even for a game tagged as an installer.
-        let portable = InstallerOverride { mode: InstallerMode::Portable, ..Default::default() };
-        assert!(choose_installer(dir.path(), GameKind::WindowsSetup, &portable).unwrap().is_none());
-
-        // A named file, with or without the wrapper folder, even when tagged portable.
-        for path in ["Game/install_game.exe", "Wrapper\\Game\\install_game.exe"] {
-            let file = InstallerOverride { mode: InstallerMode::File, path: Some(path.into()), ..Default::default() };
-            let found = choose_installer(dir.path(), GameKind::WindowsPortable, &file).unwrap().unwrap();
-            assert_eq!(found.path, root.join("Game/install_game.exe"), "{path}");
-            assert_eq!(found.kind, InstallerKind::Nsis);
-        }
-        let missing =
-            InstallerOverride { mode: InstallerMode::File, path: Some("nope.exe".into()), ..Default::default() };
-        assert!(choose_installer(dir.path(), GameKind::Unknown, &missing).unwrap_err().contains("nope.exe"));
-        let escape =
-            InstallerOverride { mode: InstallerMode::File, path: Some("../../x.exe".into()), ..Default::default() };
-        assert!(choose_installer(dir.path(), GameKind::Unknown, &escape).is_err());
-
-        // Type and arguments apply to the found installer.
-        let typed =
-            InstallerOverride { kind: InstallerType::Interactive, args: Some("/lang=en".into()), ..Default::default() };
-        let found = choose_installer(dir.path(), GameKind::Unknown, &typed).unwrap().unwrap();
-        assert_eq!(
-            (found.kind, found.interactive, found.custom_args.as_deref()),
-            (InstallerKind::Inno, true, Some("/lang=en"))
-        );
-        // An interactive MSI stays an MSI.
-        touch(&root.join("pkg/game.msi"), b"msi");
-        let msi = InstallerOverride {
-            mode: InstallerMode::File,
-            path: Some("pkg/game.msi".into()),
-            kind: InstallerType::Interactive,
-            args: None,
-        };
-        let found = choose_installer(dir.path(), GameKind::Unknown, &msi).unwrap().unwrap();
-        assert_eq!((found.kind, found.interactive), (InstallerKind::Msi, true));
-    }
-
-    #[test]
     fn reads_gog_info() {
         let dir = tempfile::tempdir().unwrap();
         touch(&dir.path().join("bin/x64/game.exe"), b"MZ");
@@ -549,9 +391,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         touch(&dir.path().join("unins000.exe"), b"MZ");
         touch(&dir.path().join("unins000.dat"), b"d");
-        assert_eq!(find_uninstaller(dir.path()), Some(("unins000.exe".into(), InstallerKind::Inno)));
+        assert_eq!(find_uninstallers(dir.path()), [("unins000.exe".into(), InstallerKind::Inno)]);
         let nsis = tempfile::tempdir().unwrap();
         touch(&nsis.path().join("Uninstall.exe"), b"MZ");
-        assert_eq!(find_uninstaller(nsis.path()).unwrap().1, InstallerKind::Nsis);
+        assert_eq!(find_uninstallers(nsis.path())[0].1, InstallerKind::Nsis);
+        assert!(find_uninstallers(&nsis.path().join("gone")).is_empty());
     }
 }

@@ -11,6 +11,8 @@ Inside the archive goes either:
 - **an installer**: what GOG and similar stores give you, e.g. `setup_game_1.0.exe` with its `.bin` files; or
 - **a portable game**: the game folder itself, ready to run.
 
+An archive with an installer can also hold patches, add-ons and mods with installers of their own; see [Several installers in one archive](06-library.md#several-installers-in-one-archive).
+
 Multi-part RAR archives (`Game.part1.rar`, `Game.part2.rar`) are not supported yet; the later parts are ignored.
 
 ## File names
@@ -35,18 +37,47 @@ Text in square brackets, such as `[GOG]`, is dropped from the title. Other text 
 
 Without a `W_S`/`W_P` tag the client will look inside the archive to decide how to install it.
 
+## Several installers in one archive
+
+The client runs the game's installer first, then the ones that come after it, one at a time:
+
+```text
+Some Game (W_S).zip
+├── setup_some_game_1.0.exe          1. the game
+├── DLC/setup_extra_quests.exe       2. add-ons
+├── patch_some_game_1.0_to_1.1.exe   3. patches, lowest version first
+├── patch_some_game_1.1_to_1.2.exe   4.
+└── Mods/Better Trees/setup.exe      5. mods
+```
+
+It recognizes them by the name of the file or of the folder it is in:
+
+| Kind | Words it looks for |
+|---|---|
+| Add-ons | `dlc`, `addon`, `add-on`, `expansion`; also GOG add-ons named after the game, such as `setup_some_game_extra_quests_1.0.exe` next to `setup_some_game_1.0.exe` |
+| Patches | `patch`, `update`, `upgrade`, `hotfix`, `fix` |
+| Mods | `mod`, `mods`, `modpack` |
+
+To give the order yourself, number the files or folders, starting with the game: `1. Game/setup.exe`, `2. Textures/setup.exe`, `3. Patch/patch.exe`. Numbered installers run in that order whatever they are called.
+
+The game can be in a folder of its own, as in that example. If the archive also holds other programs outside those folders, tag it `(W_S)` so it isn't taken for a portable game.
+
+Coffer doesn't run what it isn't sure about: another edition of the same installer (32-bit next to 64-bit, another language), redistributables such as DirectX, or a second `setup.exe` whose name says nothing. The game's page in the client lists what ran and which installers were left out. To run those too, or in another order, list the files by hand as described below.
+
 ## Correcting how a game installs and starts
 
 When the client picks the wrong installer, or starts the wrong program, an admin can fix it for everyone. Open the game in the web UI and choose **Change** under **Install and launch**:
 
 | Setting | What it does |
 |---|---|
-| Installer: **Detect automatically** | The default: an `.exe` named `setup*` or `install*`, a lone `.exe` next to `.bin` files (GOG), or an `.msi`. Games tagged `W_P` are copied as they are. |
+| Installer: **Detect automatically** | The default: an `.exe` named `setup*` or `install*`, a lone `.exe` next to `.bin` files (GOG), or an `.msi`, and then the [patches, add-ons and mods](06-library.md#several-installers-in-one-archive) that come with it. The type and arguments below apply to the game's own installer. Games tagged `W_P` are copied as they are. |
 | Installer: **No installer** | Never runs an installer; the archive's files are copied into place, even for a game tagged `W_S`. |
-| Installer: **Run this file** | Runs the file at this path inside the archive, e.g. `Game/install_game.exe`. The archive's single top folder may be included in the path or left out. If the file isn't there, the install stops with a message saying so. |
+| Installer: **Run these files, in order** | Runs exactly the files you list, from top to bottom, and no others. Each is a path inside the archive, e.g. `Game/install_game.exe`, with its own type and arguments; **Add another file** adds a patch or mod after the game. The archive's single top folder may be included in the paths or left out. If one of the files isn't there, the install stops before running anything. |
 | Installer type | Normally recognized from the file. Choose Inno Setup, NSIS or MSI to use Coffer's silent install for that kind, or **Other** to show the installer's window so the player follows it. |
 | Arguments | Replace Coffer's silent-install arguments. `{dir}` is replaced by the game's install folder, e.g. `/S /D={dir}`. For an `.msi`, Coffer still passes `/i "<package>"` first. |
 | Program that starts the game | A path inside the install folder, e.g. `bin/x64/game.exe`, with optional arguments and working folder (empty runs it from its own folder, `.` from the game's folder). Leave it empty to let each PC detect the program. |
+
+Coffer clients older than this feature run only the first file of a list, so update the client on each PC first.
 
 Installer settings apply to the next install. The program applies to games already installed too: clients pick it up the next time the game's page is opened or the game is started.
 

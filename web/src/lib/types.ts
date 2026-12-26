@@ -70,6 +70,15 @@ export interface InstallerOverride {
   type: InstallerType;
   /** Replaces Coffer's arguments; `{dir}` is the install folder. */
   args: string | null;
+  /** With `file`: the installers to run after it, in order. */
+  then: InstallerStep[];
+}
+
+/** An installer to run after the first: a patch, an add-on, a mod. */
+export interface InstallerStep {
+  path: string;
+  type: InstallerType;
+  args: string | null;
 }
 
 export interface Device {

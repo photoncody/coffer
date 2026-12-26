@@ -171,12 +171,14 @@ impl LaunchSpec {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallerMode {
-    /// Look for an installer in the archive (`setup*.exe`, `.msi`, ...).
+    /// Look for an installer in the archive (`setup*.exe`, `.msi`, ...) and
+    /// for patches, add-ons and mods to install after it.
     #[default]
     Auto,
     /// Never run an installer: copy the archive's files into place.
     Portable,
-    /// Run the file at [`InstallerOverride::path`].
+    /// Run the file at [`InstallerOverride::path`], then those in
+    /// [`InstallerOverride::then`], and nothing else.
     File,
 }
 
@@ -195,6 +197,23 @@ pub enum InstallerType {
     Interactive,
 }
 
+/// One more installer to run after the first: a patch, an add-on, a mod...
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstallerStep {
+    /// Path inside the archive, forward slashes.
+    pub path: String,
+    #[serde(default, rename = "type")]
+    pub kind: InstallerType,
+    /// As [`InstallerOverride::args`].
+    #[serde(default)]
+    pub args: Option<String>,
+}
+
+/// The most installers one game may run after its first.
+pub const MAX_EXTRA_INSTALLERS: usize = 30;
+
+/// `kind` and `args` are for the first installer; every other one has its
+/// own.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstallerOverride {
     #[serde(default)]
@@ -210,6 +229,18 @@ pub struct InstallerOverride {
     /// first.
     #[serde(default)]
     pub args: Option<String>,
+    /// With [`InstallerMode::File`]: what to run after it, in this order.
+    /// Clients older than this field only run the first installer.
+    #[serde(default)]
+    pub then: Vec<InstallerStep>,
+}
+
+fn clean_installer_path(path: &str) -> Option<String> {
+    clean_relative_path(path).filter(|p| !p.is_empty())
+}
+
+fn clean_installer_args(args: Option<&str>) -> Result<Option<String>, String> {
+    Ok(args.map(clean_args).transpose()?.filter(|a| !a.is_empty()))
 }
 
 impl InstallerOverride {
@@ -223,23 +254,40 @@ impl InstallerOverride {
             InstallerMode::File => Some(
                 self.path
                     .as_deref()
-                    .and_then(clean_relative_path)
-                    .filter(|p| !p.is_empty())
+                    .and_then(clean_installer_path)
                     .ok_or("give the installer's path inside the archive, e.g. Game/setup.exe")?,
             ),
             _ => None,
         };
         let (kind, args) = match self.mode {
             InstallerMode::Portable => (InstallerType::Auto, None),
-            _ => {
-                let args = match self.args.as_deref() {
-                    Some(a) => Some(clean_args(a)?).filter(|a| !a.is_empty()),
-                    None => None,
-                };
-                (self.kind, args)
-            }
+            _ => (self.kind, clean_installer_args(self.args.as_deref())?),
         };
-        Ok(InstallerOverride { mode: self.mode, path, kind, args })
+        let then = match self.mode {
+            InstallerMode::File => self.cleaned_steps()?,
+            _ => Vec::new(),
+        };
+        Ok(InstallerOverride { mode: self.mode, path, kind, args, then })
+    }
+
+    fn cleaned_steps(&self) -> Result<Vec<InstallerStep>, String> {
+        if self.then.len() > MAX_EXTRA_INSTALLERS {
+            return Err(format!("a game can run at most {} installers", MAX_EXTRA_INSTALLERS + 1));
+        }
+        self.then
+            .iter()
+            .enumerate()
+            .map(|(i, step)| {
+                // The first installer is number 1.
+                let number = i + 2;
+                let path = clean_installer_path(&step.path).ok_or_else(|| {
+                    format!("give the path of installer {number} inside the archive, e.g. Patches/patch_1.1.exe")
+                })?;
+                let args =
+                    clean_installer_args(step.args.as_deref()).map_err(|e| format!("installer {number}: {e}"))?;
+                Ok(InstallerStep { path, kind: step.kind, args })
+            })
+            .collect()
     }
 }
 
@@ -441,6 +489,7 @@ mod mod_tests {
             path: Some("\\Game\\install_game.exe".into()),
             kind: InstallerType::Inno,
             args: Some("  ".into()),
+            then: vec![],
         };
         let cleaned = file.cleaned().unwrap();
         assert_eq!(cleaned.path.as_deref(), Some("Game/install_game.exe"));
@@ -451,10 +500,34 @@ mod mod_tests {
             path: Some("x.exe".into()),
             kind: InstallerType::Msi,
             args: Some("/x".into()),
+            then: vec![InstallerStep { path: "patch.exe".into(), ..Default::default() }],
         };
         let portable = portable.cleaned().unwrap();
+        assert!(portable.then.is_empty());
         assert_eq!(portable.mode, InstallerMode::Portable);
         assert_eq!((portable.path, portable.kind, portable.args), (None, InstallerType::Auto, None));
+        // Installers after the first are checked the same way.
+        let step = |path: &str, args: Option<&str>| InstallerStep {
+            path: path.into(),
+            kind: InstallerType::Nsis,
+            args: args.map(Into::into),
+        };
+        let with = |then: Vec<InstallerStep>| InstallerOverride {
+            mode: InstallerMode::File,
+            path: Some("setup.exe".into()),
+            then,
+            ..Default::default()
+        };
+        let cleaned =
+            with(vec![step(".\\Patches\\p1.exe", Some(" ")), step("mod.exe", Some(" /S "))]).cleaned().unwrap();
+        assert_eq!(cleaned.then, vec![step("Patches/p1.exe", None), step("mod.exe", Some("/S"))]);
+        let err = with(vec![step("ok.exe", None), step("../x.exe", None)]).cleaned().unwrap_err();
+        assert!(err.contains("installer 3"), "{err}");
+        assert!(with(vec![step("ok.exe", Some("a\nb"))]).cleaned().unwrap_err().contains("installer 2"));
+        assert!(with(vec![step("ok.exe", None); MAX_EXTRA_INSTALLERS + 1]).cleaned().is_err());
+        // Older servers and web UIs don't send the field.
+        let old: InstallerOverride = serde_json::from_str(r#"{"mode":"file","path":"setup.exe"}"#).unwrap();
+        assert!(old.then.is_empty());
         // Old servers send no installer field.
         let detail: InstallOptions = serde_json::from_str("{}").unwrap();
         assert!(detail.installer.is_default() && detail.launch.is_none());
