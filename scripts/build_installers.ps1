@@ -20,11 +20,6 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $bundles = Join-Path $root 'target/release/bundle'
 
-function Invoke-Tauri {
-  npx --yes '@tauri-apps/cli@2' @args
-  if ($LASTEXITCODE -ne 0) { throw "tauri $args failed" }
-}
-
 # Installers of another version may be left from an earlier build.
 if (Test-Path $bundles) { Remove-Item -Recurse -Force $bundles }
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -32,8 +27,12 @@ $Out = Resolve-Path $Out
 
 Push-Location (Join-Path $root 'crates/coffer-client')
 try {
-  Invoke-Tauri build --ci
-  Invoke-Tauri bundle --ci --config tauri.system.conf.json
+  # Written out in full: npm's npx.ps1 runs the text of the command again, and
+  # loses arguments passed on as @args.
+  npx --yes '@tauri-apps/cli@2' build --ci
+  if ($LASTEXITCODE -ne 0) { throw 'tauri build failed' }
+  npx --yes '@tauri-apps/cli@2' bundle --ci --config tauri.system.conf.json
+  if ($LASTEXITCODE -ne 0) { throw 'tauri bundle failed' }
 } finally {
   Pop-Location
 }
