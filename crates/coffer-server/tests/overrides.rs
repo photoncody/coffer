@@ -111,7 +111,10 @@ async fn admin_sets_installer_and_launcher() {
 
     // Defaults: detect everything.
     let (_, detail) = send(&s.app, player("p1", "GET", &format!("/api/v1/games/{id}"), None)).await;
-    assert_eq!(detail["installer"], json!({"mode": "auto", "path": null, "type": "auto", "args": null, "then": []}));
+    assert_eq!(
+        detail["installer"],
+        json!({"mode": "auto", "path": null, "type": "auto", "args": null, "ok_codes": [], "then": []})
+    );
     assert_eq!(detail["launch_override"], Value::Null);
     assert_eq!(detail["my_launch"], Value::Null);
 
@@ -123,6 +126,7 @@ async fn admin_sets_installer_and_launcher() {
     for body in [
         json!({"installer": {"mode": "file"}}),
         json!({"installer": {"mode": "file", "path": "../setup.exe"}}),
+        json!({"installer": {"ok_codes": (1..=21).collect::<Vec<u32>>()}}),
         json!({"launch": {"exe": "C:/Windows/notepad.exe"}}),
         json!({"launch": {"exe": "game.exe", "working_dir": "../.."}}),
         json!({"launch": {"exe": "game.exe", "args": "a\nb"}}),
@@ -131,14 +135,16 @@ async fn admin_sets_installer_and_launcher() {
     }
 
     let body = json!({
-        "installer": {"mode": "file", "path": "Skyrim\\install_skyrim.exe", "type": "nsis", "args": "/S /D={dir}"},
+        "installer": {"mode": "file", "path": "Skyrim\\install_skyrim.exe", "type": "nsis", "args": "/S /D={dir}",
+                      "ok_codes": [3221226525u32, 0]},
         "launch": {"exe": ".\\bin\\SkyrimLauncher.exe", "args": " -windowed ", "working_dir": "bin"},
     });
     let (status, detail) = send(&s.app, admin(&s, "PUT", &uri, body)).await;
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert_eq!(
         detail["installer"],
-        json!({"mode": "file", "path": "Skyrim/install_skyrim.exe", "type": "nsis", "args": "/S /D={dir}", "then": []})
+        json!({"mode": "file", "path": "Skyrim/install_skyrim.exe", "type": "nsis", "args": "/S /D={dir}",
+               "ok_codes": [3221226525u32], "then": []})
     );
     assert_eq!(
         detail["launch_override"],
@@ -153,13 +159,13 @@ async fn admin_sets_installer_and_launcher() {
     // Portable drops the installer's file, type and arguments; an empty
     // program clears the launcher.
     let body = json!({
-        "installer": {"mode": "portable", "path": "x.exe", "type": "msi", "args": "/x"},
+        "installer": {"mode": "portable", "path": "x.exe", "type": "msi", "args": "/x", "ok_codes": [5]},
         "launch": {"exe": "  "},
     });
     let (_, detail) = send(&s.app, admin(&s, "PUT", &uri, body)).await;
     assert_eq!(
         detail["installer"],
-        json!({"mode": "portable", "path": null, "type": "auto", "args": null, "then": []})
+        json!({"mode": "portable", "path": null, "type": "auto", "args": null, "ok_codes": [], "then": []})
     );
     assert_eq!(detail["launch_override"], Value::Null);
 }
@@ -171,13 +177,13 @@ async fn admin_sets_several_installers() {
     let uri = format!("/api/v1/admin/games/{id}/install-options");
     let body = json!({"installer": {"mode": "file", "path": "setup.exe", "then": [
         {"path": "Patches\\patch_1.1.exe"},
-        {"path": "Mod/setup.exe", "type": "interactive", "args": " /lang=en "},
+        {"path": "Mod/setup.exe", "type": "interactive", "args": " /lang=en ", "ok_codes": [5]},
     ]}});
     let (status, detail) = send(&s.app, admin(&s, "PUT", &uri, body)).await;
     assert_eq!(status, StatusCode::OK, "{detail}");
     let then = json!([
-        {"path": "Patches/patch_1.1.exe", "type": "auto", "args": null},
-        {"path": "Mod/setup.exe", "type": "interactive", "args": "/lang=en"},
+        {"path": "Patches/patch_1.1.exe", "type": "auto", "args": null, "ok_codes": []},
+        {"path": "Mod/setup.exe", "type": "interactive", "args": "/lang=en", "ok_codes": [5]},
     ]);
     assert_eq!(detail["installer"]["then"], then);
     // Players get them in the same order.

@@ -349,11 +349,16 @@ fn run_installer(installer: &Installer, target: &Path, tell: &dyn Fn(&str)) -> R
     let code = platform::start(&program, &args, installer.path.parent())
         .and_then(platform::Process::wait)
         .map_err(|e| anyhow!("the installer could not start: {e}"))?;
-    // 3010: success, restart required (MSI).
-    if code != 0 && code != 3010 {
-        bail!("the installer stopped with error code {code}");
+    if !installer.succeeded(code) {
+        bail!("the installer stopped with error code {}", describe_code(code));
     }
     Ok(())
+}
+
+/// An exit code for people. Windows' own codes, such as the one for a crash,
+/// are known by their hexadecimal form.
+fn describe_code(code: u32) -> String {
+    if code >= 0x8000_0000 { format!("{code} (0x{code:08X})") } else { code.to_string() }
 }
 
 fn download_part(archive: &Path) -> PathBuf {
@@ -417,7 +422,7 @@ async fn run_uninstaller(dir: &Path, (name, kind): &(String, InstallerKind)) -> 
         .await?
         .map_err(|e| anyhow!("the uninstaller could not start: {e}"))?;
     if code != 0 {
-        bail!("the game's uninstaller stopped with error code {code}");
+        bail!("the game's uninstaller stopped with error code {}", describe_code(code));
     }
     Ok(())
 }
@@ -508,6 +513,20 @@ mod tests {
         });
         assert!(result.unwrap_err().to_string().contains("nothing was installed"));
         assert_eq!(runs, 1);
+    }
+
+    #[test]
+    fn accepts_the_exit_codes_an_admin_set() {
+        const CRASHED: u32 = 0xC000041D;
+        let mut installer = Installer::new("setup.exe".into(), InstallerKind::Inno);
+        assert!(installer.succeeded(0) && installer.succeeded(3010));
+        assert!(!installer.succeeded(5) && !installer.succeeded(CRASHED));
+        installer.ok_codes = vec![CRASHED];
+        assert!(installer.succeeded(0) && installer.succeeded(3010) && installer.succeeded(CRASHED));
+        assert!(!installer.succeeded(5));
+
+        assert_eq!(describe_code(5), "5");
+        assert_eq!(describe_code(CRASHED), "3221226525 (0xC000041D)");
     }
 
     #[test]

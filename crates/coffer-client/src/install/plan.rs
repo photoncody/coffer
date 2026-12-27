@@ -516,8 +516,14 @@ fn detect(extracted: &Path, kind: GameKind, title: &str) -> InstallPlan {
     plan
 }
 
-/// A file an admin named, with their type and arguments.
-fn named_step(extracted: &Path, path: &str, kind: InstallerType, args: Option<&str>) -> Result<Step, String> {
+/// A file an admin named, with their settings.
+fn named_step(
+    extracted: &Path,
+    path: &str,
+    kind: InstallerType,
+    args: Option<&str>,
+    ok_codes: &[u32],
+) -> Result<Step, String> {
     let label = clean_relative_path(path)
         .filter(|p| !p.is_empty())
         .ok_or("The installer set for this game has no valid path. Ask an admin to fix it.")?;
@@ -535,11 +541,11 @@ fn named_step(extracted: &Path, path: &str, kind: InstallerType, args: Option<&s
         sniff_exe(&path)
     };
     let mut step = Step { label, installer: Installer::new(path, found) };
-    customize(&mut step.installer, kind, args);
+    customize(&mut step.installer, kind, args, ok_codes);
     Ok(step)
 }
 
-fn customize(installer: &mut Installer, kind: InstallerType, args: Option<&str>) {
+fn customize(installer: &mut Installer, kind: InstallerType, args: Option<&str>, ok_codes: &[u32]) {
     // Interactive keeps the kind: an MSI still needs msiexec.
     match kind {
         InstallerType::Auto => {}
@@ -549,6 +555,7 @@ fn customize(installer: &mut Installer, kind: InstallerType, args: Option<&str>)
         InstallerType::Interactive => installer.interactive = true,
     }
     installer.custom_args = args.filter(|a| !a.trim().is_empty()).map(String::from);
+    installer.ok_codes = ok_codes.to_vec();
 }
 
 /// What to run for an extracted archive, following what an admin set for the
@@ -568,17 +575,17 @@ pub fn plan_install(
             }
             let mut plan = detect(extracted, kind, title);
             if let Some(main) = plan.steps.first_mut() {
-                customize(&mut main.installer, over.kind, over.args.as_deref());
+                customize(&mut main.installer, over.kind, over.args.as_deref(), &over.ok_codes);
             }
             Ok(plan)
         }
         // Exactly the files the admin listed. All are looked up first, so a
         // wrong path stops the install before anything ran.
         InstallerMode::File => {
-            let mut steps =
-                vec![named_step(extracted, over.path.as_deref().unwrap_or_default(), over.kind, over.args.as_deref())?];
+            let path = over.path.as_deref().unwrap_or_default();
+            let mut steps = vec![named_step(extracted, path, over.kind, over.args.as_deref(), &over.ok_codes)?];
             for s in &over.then {
-                steps.push(named_step(extracted, &s.path, s.kind, s.args.as_deref())?);
+                steps.push(named_step(extracted, &s.path, s.kind, s.args.as_deref(), &s.ok_codes)?);
             }
             Ok(InstallPlan { steps, skipped: Vec::new() })
         }
@@ -887,9 +894,11 @@ mod tests {
             path: path.into(),
             kind,
             args: args.map(Into::into),
+            ok_codes: vec![7],
         };
         let mut several = file("setup.exe");
         several.args = Some("/first".into());
+        several.ok_codes = vec![5];
         several.then = vec![
             step("pkg/game.msi", InstallerType::Interactive, None),
             step("Wrapper/patch.exe", InstallerType::Auto, Some("/S")),
@@ -908,13 +917,19 @@ mod tests {
                 ("Wrapper/patch.exe", InstallerKind::Nsis, false, Some("/S")),
             ]
         );
+        let codes: Vec<_> = found.steps.iter().map(|s| s.installer.ok_codes.as_slice()).collect();
+        assert_eq!(codes, [&[5], &[7], &[7]]);
         several.then.push(step("gone.exe", InstallerType::Auto, None));
         assert!(plan(GameKind::Unknown, &several).unwrap_err().contains("gone.exe"));
 
-        // With automatic detection, type and arguments are the game's own
+        // With automatic detection, the settings are the game's own
         // installer's; a patch keeps Coffer's.
-        let typed =
-            InstallerOverride { kind: InstallerType::Interactive, args: Some("/lang=en".into()), ..Default::default() };
+        let typed = InstallerOverride {
+            kind: InstallerType::Interactive,
+            args: Some("/lang=en".into()),
+            ok_codes: vec![5],
+            ..Default::default()
+        };
         let found = plan(GameKind::Unknown, &typed).unwrap();
         assert_eq!(labels(&found), ["setup.exe", "patch.exe"]);
         let (main, patch) = (&found.steps[0].installer, &found.steps[1].installer);
@@ -923,5 +938,6 @@ mod tests {
             (InstallerKind::Inno, true, Some("/lang=en"))
         );
         assert_eq!((patch.interactive, patch.custom_args.as_deref()), (false, None));
+        assert_eq!((main.ok_codes.as_slice(), patch.ok_codes.as_slice()), (&[5][..], &[][..]));
     }
 }

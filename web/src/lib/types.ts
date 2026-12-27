@@ -70,6 +70,8 @@ export interface InstallerOverride {
   type: InstallerType;
   /** Replaces Coffer's arguments; `{dir}` is the install folder. */
   args: string | null;
+  /** Exit codes that count as success besides the usual ones. Older servers don't send them. */
+  ok_codes?: number[];
   /** With `file`: the installers to run after it, in order. */
   then: InstallerStep[];
 }
@@ -79,6 +81,7 @@ export interface InstallerStep {
   path: string;
   type: InstallerType;
   args: string | null;
+  ok_codes?: number[];
 }
 
 export interface Device {
