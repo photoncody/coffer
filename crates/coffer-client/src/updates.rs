@@ -37,7 +37,9 @@ const RELEASE_BUILD: bool = option_env!("COFFER_RELEASE_BUILD").is_some();
 /// How this copy of Coffer was installed, and so how it is updated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    /// The User installer: for one user, in their AppData.
     Nsis,
+    /// The System installer: for everyone, in Program Files.
     Msi,
     /// The program on its own: it replaces itself.
     Standalone,
@@ -88,6 +90,8 @@ enum Phase {
 pub struct UpdateStatus {
     /// This build updates itself.
     supported: bool,
+    /// Installed for everyone on this PC, so updating needs an administrator.
+    system: bool,
     /// Install updates without asking.
     auto: bool,
     checking: bool,
@@ -117,8 +121,13 @@ pub struct Updates {
 
 impl Updates {
     pub fn new(auto: bool) -> Self {
-        let supported = RELEASE_BUILD && Kind::current().is_some();
-        let status = UpdateStatus { supported, auto, ..Default::default() };
+        let kind = Kind::current();
+        let status = UpdateStatus {
+            supported: RELEASE_BUILD && kind.is_some(),
+            system: kind == Some(Kind::Msi),
+            auto,
+            ..Default::default()
+        };
         Self { working: tokio::sync::Mutex::default(), inner: Mutex::new(Inner { status, ..Default::default() }) }
     }
 

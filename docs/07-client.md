@@ -10,11 +10,19 @@ Each [release](https://github.com/photoncody/coffer/releases) has three download
 
 | File | What it is |
 |---|---|
-| `Coffer_x.y.z_x64-setup.exe` | The installer (recommended). Adds Coffer to the Start menu and fetches the WebView2 runtime if it is missing. |
-| `Coffer_x.y.z_x64_en-US.msi` | The same as a Windows Installer package, for deploying with group policy or similar tools. |
+| `Coffer_x.y.z_x64-user-setup.exe` | The **User** installer, for your own Windows account only (recommended if nobody else uses Coffer on the PC). Needs no administrator. Installs into `%LOCALAPPDATA%\Coffer`. |
+| `Coffer_x.y.z_x64-system-setup.msi` | The **System** installer, for everyone who uses the PC. Needs an administrator. Installs into `C:\Program Files\Coffer`. Also the one to deploy with group policy or similar tools. |
 | `Coffer_x.y.z_x64-standalone.exe` | The client without an installer: put it anywhere and run it. It needs the Microsoft Edge WebView2 runtime, which Windows 10 and 11 already include. |
 
-All three are the same client; its settings live in your user profile either way.
+Both installers add Coffer to the Start menu and fetch the WebView2 runtime if it is missing.
+
+All three are the same client. Settings, the connection to your server and the list of installed games belong to each Windows account, whichever one you use: with the System installer, everyone connects Coffer to their own account on the server.
+
+Pick one installer per PC. If both are there, they don't disturb each other, but your Start menu shows Coffer twice. To switch, uninstall the one you have under Windows' **Settings → Apps** and install the other; your settings and games stay. The System one is listed there with the publisher **Coffer (all users)**.
+
+### If Coffer 0.1.8 or older only starts for one user
+
+The `.msi` of those versions installed Coffer for everyone, but into the folder of a user who already had the `setup.exe`, so nobody else could start it. Updating, or installing the new System installer, moves it to `C:\Program Files\Coffer`. For the user who had both, the older entry **Coffer** from publisher **Coffer** then no longer starts: uninstall it under **Settings → Apps**.
 
 ## Updates
 
@@ -29,7 +37,7 @@ Change this at any time under **Settings → Updates**, where you can also look 
 Good to know:
 
 - Coffer never updates while a game is running, syncing its saves or being installed, including games started from Steam.
-- Each kind of download updates itself the same way it was installed. For the `.msi`, Windows asks for permission each time. The standalone `.exe` replaces itself, so it needs to be in a folder you can write to; its file name stays the same, with the old version number in it.
+- Each kind of download updates itself the same way it was installed. For the System installer, Windows asks for an administrator each time, and the update is for everyone on the PC; the User installer never asks. The standalone `.exe` replaces itself, so it needs to be in a folder you can write to; its file name stays the same, with the old version number in it.
 - Every update is signed, and Coffer refuses one that isn't signed with Coffer's own key.
 - Only the client updates itself. Update your server as usual, by pulling the new Docker image.
 - Version 0.1.7 and older can't update themselves: install a newer version by hand once.

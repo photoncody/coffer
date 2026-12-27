@@ -23,8 +23,8 @@ CONFIG = pathlib.Path(__file__).resolve().parent.parent / "crates/coffer-client/
 REPOSITORY = "photoncody/coffer"
 # Keys as in Kind::target in crates/coffer-client/src/updates.rs.
 FILES = {
-    "windows-x86_64-nsis": "Coffer_{version}_x64-setup.exe",
-    "windows-x86_64-msi": "Coffer_{version}_x64_en-US.msi",
+    "windows-x86_64-nsis": "Coffer_{version}_x64-user-setup.exe",
+    "windows-x86_64-msi": "Coffer_{version}_x64-system-setup.msi",
     "windows-x86_64-standalone": "Coffer_{version}_x64-standalone.exe",
 }
 
