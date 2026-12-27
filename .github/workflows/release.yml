@@ -81,22 +81,18 @@ jobs:
         working-directory: web
       - uses: dtolnay/rust-toolchain@stable
       - name: Build installers
-        working-directory: crates/coffer-client
         env:
           # Lets this build update itself.
           COFFER_RELEASE_BUILD: 1
-        run: npx --yes @tauri-apps/cli@2 build --ci
+        run: ./scripts/build_installers.ps1 release
       - name: Collect the files to release
         id: files
         run: |
           $version = "${{ steps.version.outputs.version }}"
-          New-Item -ItemType Directory -Force release | Out-Null
-          Copy-Item target/release/bundle/nsis/*.exe release/
-          Copy-Item target/release/bundle/msi/*.msi release/
           # The client without an installer: runs from anywhere, no admin rights needed.
           Copy-Item target/release/coffer-client.exe "release/Coffer_${version}_x64-standalone.exe"
           Get-ChildItem release | Format-Table Name, Length
-          $expected = @("Coffer_${version}_x64-setup.exe", "Coffer_${version}_x64_en-US.msi", "Coffer_${version}_x64-standalone.exe")
+          $expected = @("Coffer_${version}_x64-user-setup.exe", "Coffer_${version}_x64-system-setup.msi", "Coffer_${version}_x64-standalone.exe")
           foreach ($name in $expected) {
             if (-not (Test-Path "release/$name")) { throw "missing release/$name (does the version in the file names match the tag?)" }
           }

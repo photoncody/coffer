@@ -27,12 +27,13 @@ For UI work, keep the server running and start Vite, which proxies API calls to 
 cd web && npm run dev
 ```
 
-The client's installers are built on Windows (CI does this):
+The client's installers are built on Windows, with PowerShell 7 (CI does this):
 
 ```sh
-cd crates/coffer-client
-npx @tauri-apps/cli@2 build
+pwsh scripts/build_installers.ps1 target/installers
 ```
+
+There are two: the User installer (NSIS, `tauri.conf.json`) and the System installer (MSI, with `tauri.system.conf.json` on top). They need different publishers, or they get in each other's way; `scripts/build_installers.ps1` explains how. `scripts/test_installers.ps1` installs, updates and removes both in CI.
 
 The client also builds and its tests run on Linux, which is how most of its logic is tested. It needs a C++ compiler (for the RAR library) and the WebKitGTK development packages; on Debian or Ubuntu:
 
@@ -61,7 +62,7 @@ The version on `main` is a placeholder; a release takes its version from its tag
 1. Make sure CI on `main` is green.
 2. Tag and push: `git tag v0.2.0` then `git push origin v0.2.0`. Only plain `vX.Y.Z` tags are accepted (the Windows installer can't carry suffixes like `-beta`).
 3. The **Release** workflow stamps 0.2.0 into the workspace (`scripts/set_version.py`), publishes the Docker image as `:0.2.0` and `:0.2`, and builds the Windows client.
-4. It opens a **draft** release with the installer, the `.msi`, the standalone `.exe` and `latest.json` attached, and generated release notes. Check it and publish it.
+4. It opens a **draft** release with the User and System installers, the standalone `.exe` and `latest.json` attached, and generated release notes. Check it and publish it.
 
 Publishing it offers the update to every installed client: they read `latest.json` from the release GitHub marks as **latest**. To withdraw a bad release, mark an older one as latest.
 

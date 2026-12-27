@@ -10,6 +10,8 @@ import { session } from './session.svelte';
 export interface UpdateStatus {
   /** This build updates itself; development builds don't. */
   supported: boolean;
+  /** Installed for everyone on this PC, so updating needs an administrator. */
+  system: boolean;
   /** Install updates without asking. */
   auto: boolean;
   checking: boolean;
@@ -47,6 +49,9 @@ export async function offerUpdate() {
   try {
     const choice = await choose(
       `You have ${session.client?.version ?? 'an older version'}. Coffer closes, installs the update and starts again.\n\n` +
+        (updates.status?.system
+          ? 'It is installed for everyone on this PC, so Windows asks for an administrator to allow the update.\n\n'
+          : '') +
         'With automatic updates, Coffer downloads new versions by itself and installs them when you close it.',
       ['Update now', 'Update automatically', 'Later'],
       `Coffer ${updates.status?.version} is available`,

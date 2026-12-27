@@ -76,6 +76,12 @@
       New versions download in the background and are installed when you close Coffer. When this is off, Coffer asks
       first. Either way it looks for new versions on GitHub when it starts and every few hours.
     </p>
+    {#if status.system}
+      <p class="muted small">
+        Coffer is installed for everyone on this PC. Windows asks for an administrator to allow each update, also an
+        automatic one, and everyone gets the new version.
+      </p>
+    {/if}
   {/if}
   {#if error}<div class="alert">{error}</div>{/if}
 </div>

@@ -47,7 +47,8 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(set(result["platforms"]), set(update_manifest.FILES))
         setup = result["platforms"]["windows-x86_64-nsis"]
         self.assertEqual(
-            setup["url"], "https://github.com/photoncody/coffer/releases/download/v0.2.0/Coffer_0.2.0_x64-setup.exe"
+            setup["url"],
+            "https://github.com/photoncody/coffer/releases/download/v0.2.0/Coffer_0.2.0_x64-user-setup.exe",
         )
         self.assertEqual(setup["signature"], signature(KEY, "0.2.0"))
 

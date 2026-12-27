@@ -77,14 +77,14 @@ jobs:
       - run: cargo clippy -p coffer-client --all-targets --locked -- -D warnings
       - run: cargo test -p coffer-client --locked
       - name: Build installers
-        working-directory: crates/coffer-client
-        run: npx --yes @tauri-apps/cli@2 build --ci
+        run: ./scripts/build_installers.ps1 installers
+      - name: Test installers
+        run: ./scripts/test_installers.ps1 installers
       - uses: actions/upload-artifact@v4
         with:
           name: coffer-client-windows
           path: |
-            target/release/bundle/nsis/*.exe
-            target/release/bundle/msi/*.msi
+            installers/*
             target/release/coffer-client.exe
           retention-days: 14
 
