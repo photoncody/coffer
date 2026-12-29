@@ -131,7 +131,7 @@ In the client, choose **Disconnect**. Or, from any browser, open **Devices** and
 ## Troubleshooting
 
 - **"Coffer couldn't look for updates"**: the PC can't reach github.com. Everything else keeps working; you can also download new versions from the [releases page](https://github.com/photoncody/coffer/releases) on another device.
-- **"The installer stopped with error code …"**: the game's own installer failed. Common causes are a declined Windows permission prompt, an antivirus blocking the installer, or a damaged archive. Try installing again (an interrupted download resumes where it stopped).
+- **"The installer stopped with error code …"**: the game's own installer failed. Common causes are a declined Windows permission prompt, an antivirus blocking the installer, or a damaged archive. Try installing again (an interrupted download resumes where it stopped). If the game was installed correctly anyway, an admin can [accept that code](06-library.md#an-installer-that-works-but-reports-an-error).
 - **"… was not installed" on the game's page**: a patch, add-on or mod in the archive failed. The game itself is installed, but whatever came after the failed one was not run. Uninstall the game and install it again to retry; if it keeps failing, an admin can [change which installers run](06-library.md#correcting-how-a-game-installs-and-starts).
 - **"Not enough disk space"**: free up space or choose another install folder under **Settings**.
 - **The game doesn't start**: check **Launch options**. Some games need their redistributables (DirectX, Visual C++), which GOG installers usually include in a `__redist` folder.

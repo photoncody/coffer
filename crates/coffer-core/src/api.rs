@@ -207,13 +207,19 @@ pub struct InstallerStep {
     /// As [`InstallerOverride::args`].
     #[serde(default)]
     pub args: Option<String>,
+    /// As [`InstallerOverride::ok_codes`].
+    #[serde(default)]
+    pub ok_codes: Vec<u32>,
 }
 
 /// The most installers one game may run after its first.
 pub const MAX_EXTRA_INSTALLERS: usize = 30;
 
-/// `kind` and `args` are for the first installer; every other one has its
-/// own.
+/// The most exit codes an admin may accept for one installer.
+pub const MAX_OK_CODES: usize = 20;
+
+/// `kind`, `args` and `ok_codes` are for the first installer; every other
+/// one has its own.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstallerOverride {
     #[serde(default)]
@@ -229,6 +235,11 @@ pub struct InstallerOverride {
     /// first.
     #[serde(default)]
     pub args: Option<String>,
+    /// Exit codes that count as success, besides the usual ones. Some
+    /// installers install everything and then crash as they close. Clients
+    /// older than this field still take them for failures.
+    #[serde(default)]
+    pub ok_codes: Vec<u32>,
     /// With [`InstallerMode::File`]: what to run after it, in this order.
     /// Clients older than this field only run the first installer.
     #[serde(default)]
@@ -241,6 +252,22 @@ fn clean_installer_path(path: &str) -> Option<String> {
 
 fn clean_installer_args(args: Option<&str>) -> Result<Option<String>, String> {
     Ok(args.map(clean_args).transpose()?.filter(|a| !a.is_empty()))
+}
+
+/// Without repeats, and without 0, which always is a success.
+fn clean_ok_codes(codes: &[u32]) -> Result<Vec<u32>, String> {
+    let mut kept = Vec::new();
+    for &code in codes {
+        if code == 0 || kept.contains(&code) {
+            continue;
+        }
+        // Checked here, so a huge list is refused without going through it.
+        if kept.len() == MAX_OK_CODES {
+            return Err(format!("an installer can have at most {MAX_OK_CODES} accepted exit codes"));
+        }
+        kept.push(code);
+    }
+    Ok(kept)
 }
 
 impl InstallerOverride {
@@ -259,15 +286,15 @@ impl InstallerOverride {
             ),
             _ => None,
         };
-        let (kind, args) = match self.mode {
-            InstallerMode::Portable => (InstallerType::Auto, None),
-            _ => (self.kind, clean_installer_args(self.args.as_deref())?),
+        let (kind, args, ok_codes) = match self.mode {
+            InstallerMode::Portable => (InstallerType::Auto, None, Vec::new()),
+            _ => (self.kind, clean_installer_args(self.args.as_deref())?, clean_ok_codes(&self.ok_codes)?),
         };
         let then = match self.mode {
             InstallerMode::File => self.cleaned_steps()?,
             _ => Vec::new(),
         };
-        Ok(InstallerOverride { mode: self.mode, path, kind, args, then })
+        Ok(InstallerOverride { mode: self.mode, path, kind, args, ok_codes, then })
     }
 
     fn cleaned_steps(&self) -> Result<Vec<InstallerStep>, String> {
@@ -285,7 +312,8 @@ impl InstallerOverride {
                 })?;
                 let args =
                     clean_installer_args(step.args.as_deref()).map_err(|e| format!("installer {number}: {e}"))?;
-                Ok(InstallerStep { path, kind: step.kind, args })
+                let ok_codes = clean_ok_codes(&step.ok_codes).map_err(|e| format!("installer {number}: {e}"))?;
+                Ok(InstallerStep { path, kind: step.kind, args, ok_codes })
             })
             .collect()
     }
@@ -489,21 +517,24 @@ mod mod_tests {
             path: Some("\\Game\\install_game.exe".into()),
             kind: InstallerType::Inno,
             args: Some("  ".into()),
+            ok_codes: vec![5, 0, 0xC000041D, 5],
             then: vec![],
         };
         let cleaned = file.cleaned().unwrap();
         assert_eq!(cleaned.path.as_deref(), Some("Game/install_game.exe"));
         assert_eq!(cleaned.args, None);
+        assert_eq!(cleaned.ok_codes, [5, 0xC000041D]);
         assert!(InstallerOverride { mode: InstallerMode::File, ..Default::default() }.cleaned().is_err());
         let portable = InstallerOverride {
             mode: InstallerMode::Portable,
             path: Some("x.exe".into()),
             kind: InstallerType::Msi,
             args: Some("/x".into()),
+            ok_codes: vec![5],
             then: vec![InstallerStep { path: "patch.exe".into(), ..Default::default() }],
         };
         let portable = portable.cleaned().unwrap();
-        assert!(portable.then.is_empty());
+        assert!(portable.then.is_empty() && portable.ok_codes.is_empty());
         assert_eq!(portable.mode, InstallerMode::Portable);
         assert_eq!((portable.path, portable.kind, portable.args), (None, InstallerType::Auto, None));
         // Installers after the first are checked the same way.
@@ -511,6 +542,7 @@ mod mod_tests {
             path: path.into(),
             kind: InstallerType::Nsis,
             args: args.map(Into::into),
+            ok_codes: vec![7],
         };
         let with = |then: Vec<InstallerStep>| InstallerOverride {
             mode: InstallerMode::File,
@@ -525,9 +557,14 @@ mod mod_tests {
         assert!(err.contains("installer 3"), "{err}");
         assert!(with(vec![step("ok.exe", Some("a\nb"))]).cleaned().unwrap_err().contains("installer 2"));
         assert!(with(vec![step("ok.exe", None); MAX_EXTRA_INSTALLERS + 1]).cleaned().is_err());
-        // Older servers and web UIs don't send the field.
+        let many = InstallerStep { ok_codes: (1..=MAX_OK_CODES as u32 + 1).collect(), ..step("ok.exe", None) };
+        assert!(with(vec![many]).cleaned().unwrap_err().contains("installer 2"));
+        // Repeats don't count towards the limit.
+        let full: Vec<u32> = (1..=MAX_OK_CODES as u32).collect();
+        assert_eq!(clean_ok_codes(&[full.clone(), full.clone(), vec![0]].concat()).unwrap(), full);
+        // Older servers and web UIs don't send these fields.
         let old: InstallerOverride = serde_json::from_str(r#"{"mode":"file","path":"setup.exe"}"#).unwrap();
-        assert!(old.then.is_empty());
+        assert!(old.then.is_empty() && old.ok_codes.is_empty());
         // Old servers send no installer field.
         let detail: InstallOptions = serde_json::from_str("{}").unwrap();
         assert!(detail.installer.is_default() && detail.launch.is_none());

@@ -70,18 +70,25 @@ When the client picks the wrong installer, or starts the wrong program, an admin
 
 | Setting | What it does |
 |---|---|
-| Installer: **Detect automatically** | The default: an `.exe` named `setup*` or `install*`, a lone `.exe` next to `.bin` files (GOG), or an `.msi`, and then the [patches, add-ons and mods](06-library.md#several-installers-in-one-archive) that come with it. The type and arguments below apply to the game's own installer. Games tagged `W_P` are copied as they are. |
+| Installer: **Detect automatically** | The default: an `.exe` named `setup*` or `install*`, a lone `.exe` next to `.bin` files (GOG), or an `.msi`, and then the [patches, add-ons and mods](06-library.md#several-installers-in-one-archive) that come with it. The type, arguments and exit codes below apply to the game's own installer. Games tagged `W_P` are copied as they are. |
 | Installer: **No installer** | Never runs an installer; the archive's files are copied into place, even for a game tagged `W_S`. |
-| Installer: **Run these files, in order** | Runs exactly the files you list, from top to bottom, and no others. Each is a path inside the archive, e.g. `Game/install_game.exe`, with its own type and arguments; **Add another file** adds a patch or mod after the game. The archive's single top folder may be included in the paths or left out. If one of the files isn't there, the install stops before running anything. |
+| Installer: **Run these files, in order** | Runs exactly the files you list, from top to bottom, and no others. Each is a path inside the archive, e.g. `Game/install_game.exe`, with its own type, arguments and exit codes; **Add another file** adds a patch or mod after the game. The archive's single top folder may be included in the paths or left out. If one of the files isn't there, the install stops before running anything. |
 | Installer type | Normally recognized from the file. Choose Inno Setup, NSIS or MSI to use Coffer's silent install for that kind, or **Other** to show the installer's window so the player follows it. |
 | Arguments | Replace Coffer's silent-install arguments. `{dir}` is replaced by the game's install folder, e.g. `/S /D={dir}`. For an `.msi`, Coffer still passes `/i "<package>"` first. |
+| Exit codes that also mean success | Codes that Coffer should not take for a failure, separated by commas, as a number (`3221226525`) or in hexadecimal (`0xC000041D`). 0 and 3010 (restart needed) are always accepted. See [An installer that works but reports an error](06-library.md#an-installer-that-works-but-reports-an-error). |
 | Program that starts the game | A path inside the install folder, e.g. `bin/x64/game.exe`, with optional arguments and working folder (empty runs it from its own folder, `.` from the game's folder). Leave it empty to let each PC detect the program. |
 
-Coffer clients older than this feature run only the first file of a list, so update the client on each PC first.
+Coffer clients older than this feature run only the first file of a list, so update the client on each PC first. The same goes for exit codes: older clients ignore them and still report the error.
 
 Installer settings apply to the next install. The program applies to games already installed too: clients pick it up the next time the game's page is opened or the game is started.
 
 Players can still choose their own program (see [Windows client](07-client.md#playing)), and a mod can bring one (see [Mods](09-mods.md)). The order is: the player's own choice, then a program from an installed mod, then the admin's, then the detected one. A choice whose program is missing on that PC is skipped, and the client says so.
+
+### An installer that works but reports an error
+
+Some installers, often of older games, install everything and then crash as they close, or end with a code of their own. Coffer can't tell that from a real failure, so the install fails with **"The installer stopped with error code …"**. Long codes such as `3221226525` (`0xC000041D`) are Windows' codes for a crash.
+
+If the game runs fine from the folder the installer left behind, enter that code under **Exit codes that also mean success**, delete that folder, and install the game again. Coffer still checks that the installer put files in the game's folder, but not that they are complete, so only accept a code after trying the game.
 
 ## Scans
 

@@ -260,6 +260,13 @@ async fn runs_the_installers_an_admin_listed_in_order() {
     let problem = record.setup.problem.unwrap();
     assert!(problem.contains("Patches/broken.cmd") && problem.contains("error code 7"), "{problem}");
     assert!(problem.contains("Not run after it: Mod/mod.cmd"), "{problem}");
+
+    // Unless the admin accepts its exit code.
+    let accepted = InstallerStep { ok_codes: vec![7], ..step("Patches/broken.cmd") };
+    let (record, ran) = install(vec![accepted, step("Mod/mod.cmd")]).await;
+    assert_eq!(ran, ["setup", "mod"]);
+    assert_eq!(record.setup.steps, ["setup.cmd", "Patches/broken.cmd", "Mod/mod.cmd"]);
+    assert_eq!(record.setup.problem, None);
 }
 
 #[tokio::test]

@@ -34,6 +34,8 @@ pub struct Installer {
     pub custom_args: Option<String>,
     /// An admin asked for the installer's own window, whatever its kind.
     pub interactive: bool,
+    /// Exit codes an admin accepts besides those that always mean success.
+    pub ok_codes: Vec<u32>,
 }
 
 /// How to run an installer.
@@ -47,7 +49,13 @@ pub struct InstallerCommand {
 
 impl Installer {
     pub fn new(path: PathBuf, kind: InstallerKind) -> Self {
-        Self { path, kind, custom_args: None, interactive: false }
+        Self { path, kind, custom_args: None, interactive: false, ok_codes: Vec::new() }
+    }
+
+    /// Whether an exit code means that it installed.
+    pub fn succeeded(&self, code: u32) -> bool {
+        // 3010: success, restart required (MSI).
+        code == 0 || code == 3010 || self.ok_codes.contains(&code)
     }
 
     /// The program and arguments that install into `target`.
