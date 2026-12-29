@@ -63,9 +63,9 @@
       .filter(Boolean)
       .map((word) => {
         const typed = /^(-?\d+|0x[0-9a-f]+)$/i.test(word) ? Number(word) : NaN;
-        const code = typed < 0 ? typed + 2 ** 32 : typed;
-        if (!(code >= 0 && code < 2 ** 32)) throw new Error(`"${word}" is not an exit code. Use a number such as 5 or 0xC000041D.`);
-        return code;
+        // Negative codes are signed 32-bit, so they don't go below -(2 ** 31).
+        if (!(typed >= -(2 ** 31) && typed < 2 ** 32)) throw new Error(`"${word}" is not an exit code. Use a number such as 5 or 0xC000041D.`);
+        return typed < 0 ? typed + 2 ** 32 : typed;
       });
   }
 

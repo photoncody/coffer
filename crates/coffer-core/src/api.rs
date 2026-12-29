@@ -258,12 +258,14 @@ fn clean_installer_args(args: Option<&str>) -> Result<Option<String>, String> {
 fn clean_ok_codes(codes: &[u32]) -> Result<Vec<u32>, String> {
     let mut kept = Vec::new();
     for &code in codes {
-        if code != 0 && !kept.contains(&code) {
-            kept.push(code);
+        if code == 0 || kept.contains(&code) {
+            continue;
         }
-    }
-    if kept.len() > MAX_OK_CODES {
-        return Err(format!("an installer can have at most {MAX_OK_CODES} accepted exit codes"));
+        // Checked here, so a huge list is refused without going through it.
+        if kept.len() == MAX_OK_CODES {
+            return Err(format!("an installer can have at most {MAX_OK_CODES} accepted exit codes"));
+        }
+        kept.push(code);
     }
     Ok(kept)
 }
@@ -557,6 +559,9 @@ mod mod_tests {
         assert!(with(vec![step("ok.exe", None); MAX_EXTRA_INSTALLERS + 1]).cleaned().is_err());
         let many = InstallerStep { ok_codes: (1..=MAX_OK_CODES as u32 + 1).collect(), ..step("ok.exe", None) };
         assert!(with(vec![many]).cleaned().unwrap_err().contains("installer 2"));
+        // Repeats don't count towards the limit.
+        let full: Vec<u32> = (1..=MAX_OK_CODES as u32).collect();
+        assert_eq!(clean_ok_codes(&[full.clone(), full.clone(), vec![0]].concat()).unwrap(), full);
         // Older servers and web UIs don't send these fields.
         let old: InstallerOverride = serde_json::from_str(r#"{"mode":"file","path":"setup.exe"}"#).unwrap();
         assert!(old.then.is_empty() && old.ok_codes.is_empty());
