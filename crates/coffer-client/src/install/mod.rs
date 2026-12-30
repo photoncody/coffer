@@ -6,14 +6,17 @@ pub mod download;
 pub mod extract;
 pub mod plan;
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use coffer_core::api::GameDetail;
+use coffer_core::api::{GameChecksum, GameDetail};
 use coffer_core::filename::GameKind;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use self::detect::{Installer, InstallerKind};
 use self::plan::{InstallPlan, Step};
@@ -26,6 +29,7 @@ use crate::platform;
 pub enum Phase {
     Queued,
     Downloading,
+    Verifying,
     Extracting,
     Installing,
     Finishing,
@@ -43,6 +47,9 @@ pub struct InstallJob {
     pub token: String,
     pub game: GameDetail,
     pub install_root: PathBuf,
+    /// When true, verified archives are moved into [`archives_dir`] after a
+    /// successful install instead of being deleted.
+    pub keep_archives: bool,
     pub cancel: Arc<AtomicBool>,
     pub report: Report,
 }
@@ -51,6 +58,113 @@ pub struct InstallJob {
 /// on the same disk as the install, so moving a portable game is instant.
 pub fn temp_dir(install_root: &Path, game_id: i64) -> PathBuf {
     install_root.join(".coffer-temp").join(game_id.to_string())
+}
+
+/// Folder where verified installer archives are kept when the user chooses to
+/// retain them after installing.
+pub fn archives_dir(install_root: &Path) -> PathBuf {
+    install_root.join("Installers")
+}
+
+/// Folder for one game's kept installer archive (`<install root>/Installers/<id>`).
+pub fn kept_archive_dir(install_root: &Path, game_id: i64) -> PathBuf {
+    archives_dir(install_root).join(game_id.to_string())
+}
+
+fn safe_archive_file_name(file_name: &str, game_id: i64) -> String {
+    let base = file_name.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String =
+        base.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+    let trimmed = cleaned.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        format!("{game_id}.archive")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Path where a game's archive is kept when `keep_archives` is enabled.
+pub fn kept_archive_path(install_root: &Path, game_id: i64, file_name: &str) -> PathBuf {
+    kept_archive_dir(install_root, game_id).join(safe_archive_file_name(file_name, game_id))
+}
+
+/// Path where a game's archive lives while downloading or cached after a failed install.
+pub fn temp_archive_path(install_root: &Path, game_id: i64, ext: &str) -> PathBuf {
+    temp_dir(install_root, game_id).join(format!("{game_id}.{ext}"))
+}
+
+/// Returns `(path, size_bytes, kept)` if a complete archive for this game is
+/// already cached on disk (either in the kept-archives folder or from a failed install).
+pub fn cached_archive_info(
+    install_root: &Path,
+    game_id: i64,
+    file_name: &str,
+    ext: &str,
+) -> Option<(PathBuf, u64, bool)> {
+    let kept = kept_archive_path(install_root, game_id, file_name);
+    if let Ok(meta) = std::fs::metadata(&kept)
+        && meta.is_file()
+    {
+        return Some((kept, meta.len(), true));
+    }
+    let temp = temp_archive_path(install_root, game_id, ext);
+    if let Ok(meta) = std::fs::metadata(&temp)
+        && meta.is_file()
+    {
+        return Some((temp, meta.len(), false));
+    }
+    None
+}
+
+/// Removes any cached archive (temp or kept) for `game_id`, cleaning up empty
+/// parent folders.
+pub fn delete_cached_archive(install_root: &Path, game_id: i64, file_name: &str, ext: &str) -> Result<()> {
+    let temp_archive = temp_archive_path(install_root, game_id, ext);
+    let _ = std::fs::remove_file(&temp_archive);
+    let _ = std::fs::remove_file(verified_sidecar(&temp_archive));
+    let temp = temp_dir(install_root, game_id);
+    let _ = std::fs::remove_dir(&temp);
+    if let Some(parent) = temp.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
+
+    let kept_archive = kept_archive_path(install_root, game_id, file_name);
+    let _ = std::fs::remove_file(&kept_archive);
+    let kept_dir = kept_archive_dir(install_root, game_id);
+    let _ = std::fs::remove_dir(&kept_dir);
+    if let Some(parent) = kept_dir.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
+    Ok(())
+}
+
+/// Computes the SHA-256 (lowercase hex) of `path`, reporting `(done, total)`
+/// bytes and stopping early if `cancel` is set.
+pub fn sha256_file(path: &Path, cancel: &AtomicBool, progress: &mut (dyn FnMut(u64, u64) + Send)) -> Result<String> {
+    let mut file = std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let total = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut done: u64 = 0;
+    let mut last_sent = std::time::Instant::now();
+    progress(0, total);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            bail!("cancelled");
+        }
+        let n = file.read(&mut buf).with_context(|| format!("cannot read {}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        done += n as u64;
+        if last_sent.elapsed().as_millis() >= 250 || done == total {
+            last_sent = std::time::Instant::now();
+            progress(done, total);
+        }
+    }
+    progress(done, total);
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// A folder under `root` for `title` that is free to use.
@@ -67,7 +181,7 @@ fn pick_target(root: &Path, title: &str) -> PathBuf {
     unreachable!()
 }
 
-fn dir_size(dir: &Path) -> u64 {
+pub(crate) fn dir_size(dir: &Path) -> u64 {
     let mut total = 0;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -116,24 +230,121 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Moves a file, falling back to copy-and-delete across disks.
+fn move_file(from: &Path, to: &Path) -> Result<()> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(from, to)?;
+    std::fs::remove_file(from)?;
+    Ok(())
+}
+
 impl InstallJob {
     fn report(&self, phase: Phase, done: u64, total: u64, message: Option<String>) {
         (self.report)(phase, done, total, message);
     }
 
-    /// Runs the whole install. On failure or cancel the partial download is
-    /// kept (the next attempt resumes it) and everything else is removed.
-    pub async fn run(self) -> Result<InstalledGame> {
-        let temp = temp_dir(&self.install_root, self.game.summary.id);
-        let extracted = temp.join("extracted");
-        let archive = temp.join(format!("{}.{}", self.game.summary.id, self.game.summary.format.extension()));
-        let result = self.run_inner(&archive, &extracted).await;
-        let _ = tokio::fs::remove_dir_all(&extracted).await;
-        let _ = tokio::fs::remove_file(&archive).await;
-        if result.is_ok() {
-            let _ = tokio::fs::remove_dir_all(&temp).await;
+    /// Returns the server's SHA-256 checksum for this game, or `Ok(None)` when
+    /// connected to an older server that does not provide checksums.
+    async fn fetch_expected_sha256(&self) -> Result<Option<(String, Option<i64>)>> {
+        if let Some(sha) = &self.game.sha256 {
+            return Ok(Some((sha.clone(), Some(self.game.summary.size_bytes))));
         }
-        // Remove the temp folder and .coffer-temp when nothing (e.g. a .part file) remains.
+        let url = format!("{}/api/v1/games/{}/sha256", self.server_url, self.game.summary.id);
+        let cancel = self.cancel.clone();
+        let request = self.http.get(&url).bearer_auth(&self.token).send();
+        let response = tokio::select! {
+            res = request => res.context("cannot reach the server")?,
+            _ = async {
+                while !cancel.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            } => bail!("cancelled"),
+        };
+        match response.status() {
+            reqwest::StatusCode::OK => {
+                let checksum: GameChecksum = response.json().await.context("unexpected checksum response")?;
+                Ok(Some((checksum.sha256, Some(checksum.size_bytes))))
+            }
+            reqwest::StatusCode::NOT_FOUND => Ok(None),
+            reqwest::StatusCode::UNAUTHORIZED => bail!("this computer is no longer connected to the server"),
+            other => bail!("could not get the archive checksum from the server ({other})"),
+        }
+    }
+
+    async fn hash_archive(&self, path: &Path, message: Option<String>) -> Result<String> {
+        let path = path.to_path_buf();
+        let cancel = self.cancel.clone();
+        let report = self.report.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut progress = |done: u64, total: u64| {
+                report(Phase::Verifying, done, total, message.clone());
+            };
+            sha256_file(&path, &cancel, &mut progress)
+        })
+        .await?
+    }
+
+    /// Runs the whole install.
+    ///
+    /// - A bad download (SHA-256 mismatch) is deleted immediately so it is never kept.
+    /// - A verified archive is kept after a failed or cancelled install so the
+    ///   next attempt can verify and reuse it without re-downloading.
+    /// - After a successful install, the archive is moved to `Installers/<id>/`
+    ///   when `keep_archives` is true, or deleted when false.
+    pub async fn run(self) -> Result<InstalledGame> {
+        let _awake = platform::keep_awake("Coffer is installing");
+        let id = self.game.summary.id;
+        let temp = temp_dir(&self.install_root, id);
+        let extracted = temp.join("extracted");
+        let temp_archive = temp_archive_path(&self.install_root, id, self.game.summary.format.extension());
+        let kept_archive = kept_archive_path(&self.install_root, id, &self.game.file_name);
+
+        let mut archive_verified = false;
+        let mut from_kept = false;
+        let result =
+            self.run_inner(&temp_archive, &kept_archive, &extracted, &mut archive_verified, &mut from_kept).await;
+
+        let _ = tokio::fs::remove_dir_all(&extracted).await;
+        if result.is_ok() {
+            if self.keep_archives {
+                if !from_kept && temp_archive.is_file() {
+                    let kept_dir = kept_archive_dir(&self.install_root, id);
+                    let src = temp_archive.clone();
+                    let dst = kept_archive.clone();
+                    let move_res = tokio::task::spawn_blocking(move || -> Result<()> {
+                        // Drop any older version's kept archive for the same game first.
+                        if let Ok(entries) = std::fs::read_dir(&kept_dir) {
+                            for e in entries.filter_map(Result::ok) {
+                                if e.path() != dst {
+                                    let _ = std::fs::remove_file(e.path());
+                                }
+                            }
+                        }
+                        move_file(&src, &dst)
+                    })
+                    .await;
+                    if let Err(e) = move_res.map_err(anyhow::Error::from).and_then(|r| r) {
+                        tracing_warn(&format!("{}: could not keep installer archive: {e:#}", self.game.file_name));
+                    }
+                }
+                let _ = tokio::fs::remove_dir_all(&temp).await;
+            } else {
+                let _ = tokio::fs::remove_file(&temp_archive).await;
+                let _ = tokio::fs::remove_file(verified_sidecar(&temp_archive)).await;
+                let _ = tokio::fs::remove_dir_all(&temp).await;
+            }
+        } else if !archive_verified {
+            // Never retain an unverified or corrupted complete archive.
+            // (Partial `.part` files stay untouched so interrupted downloads resume.)
+            let _ = tokio::fs::remove_file(&temp_archive).await;
+            let _ = tokio::fs::remove_file(verified_sidecar(&temp_archive)).await;
+        }
+        // Remove the temp folder and .coffer-temp when nothing remains.
         let _ = tokio::fs::remove_dir(&temp).await;
         if let Some(parent) = temp.parent() {
             let _ = tokio::fs::remove_dir(parent).await;
@@ -141,7 +352,14 @@ impl InstallJob {
         result
     }
 
-    async fn run_inner(&self, archive: &Path, extracted: &Path) -> Result<InstalledGame> {
+    async fn run_inner(
+        &self,
+        temp_archive: &Path,
+        kept_archive: &Path,
+        extracted: &Path,
+        archive_verified: &mut bool,
+        from_kept: &mut bool,
+    ) -> Result<InstalledGame> {
         let game = &self.game;
         let id = game.summary.id;
         let size = game.summary.size_bytes.max(0) as u64;
@@ -150,8 +368,63 @@ impl InstallJob {
             .await
             .with_context(|| format!("cannot create the install folder {}", self.install_root.display()))?;
 
-        // Room for the archive, the extracted files and the installed game.
-        let already = tokio::fs::metadata(download_part(archive)).await.map(|m| m.len()).unwrap_or(0);
+        // Cached server checksum: `None` means not queried yet, `Some(None)` means
+        // the server does not support SHA-256 checksums.
+        let mut expected_sha: Option<Option<(String, Option<i64>)>> =
+            game.sha256.clone().map(|sha| Some((sha, Some(game.summary.size_bytes))));
+
+        // 0. Check if we already have a verified archive on disk (kept or from an earlier failed install).
+        let mut active_archive: Option<PathBuf> = None;
+        for (candidate, is_kept) in [(kept_archive, true), (temp_archive, false)] {
+            let Ok(meta) = tokio::fs::metadata(candidate).await else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            if expected_sha.is_none() {
+                self.report(Phase::Verifying, 0, meta.len(), Some("Checking cached archive…".into()));
+                expected_sha = Some(self.fetch_expected_sha256().await?);
+            }
+            match expected_sha.as_ref().expect("populated") {
+                Some((expected, expected_size)) => {
+                    let size_ok = expected_size.is_none_or(|s| s >= 0 && meta.len() == s as u64);
+                    if size_ok {
+                        let actual = self.hash_archive(candidate, Some("Verifying cached archive…".into())).await?;
+                        if actual.eq_ignore_ascii_case(expected) {
+                            *archive_verified = true;
+                            *from_kept = is_kept;
+                            active_archive = Some(candidate.to_path_buf());
+                            break;
+                        }
+                    }
+                    // Stale or corrupted cached archive: remove it so we download a clean copy.
+                    let _ = tokio::fs::remove_file(candidate).await;
+                    if !is_kept {
+                        let _ = tokio::fs::remove_file(verified_sidecar(candidate)).await;
+                    }
+                }
+                None => {
+                    // Older server without SHA-256 support: reuse only if size matches and
+                    // it was already kept or proven intact by a prior extraction.
+                    if meta.len() == size && (is_kept || verified_sidecar(candidate).is_file()) {
+                        *archive_verified = true;
+                        *from_kept = is_kept;
+                        active_archive = Some(candidate.to_path_buf());
+                        break;
+                    }
+                    let _ = tokio::fs::remove_file(candidate).await;
+                    if !is_kept {
+                        let _ = tokio::fs::remove_file(verified_sidecar(candidate)).await;
+                    }
+                }
+            }
+        }
+
+        // Room for the archive (if not already present), the extracted files and the installed game.
+        let already = if active_archive.is_some() {
+            size
+        } else {
+            tokio::fs::metadata(download_part(temp_archive)).await.map(|m| m.len()).unwrap_or(0)
+        };
         let factor = if game.summary.kind == GameKind::WindowsPortable { 2 } else { 3 };
         let needed = size.saturating_mul(factor).saturating_sub(already);
         if let Some(free) = platform::free_space(&self.install_root)
@@ -165,31 +438,55 @@ impl InstallJob {
             );
         }
 
-        // 1. Download.
-        self.report(Phase::Downloading, already, size, None);
-        let report = self.report.clone();
-        let mut last_sent = std::time::Instant::now();
-        download::Download {
-            http: &self.http,
-            url: format!("{}/api/v1/games/{id}/download", self.server_url),
-            token: &self.token,
-            dest: archive.to_path_buf(),
-            cancel: self.cancel.clone(),
-        }
-        .run(move |done, total| {
-            if last_sent.elapsed().as_millis() >= 250 || done == total {
-                last_sent = std::time::Instant::now();
-                report(Phase::Downloading, done, total, None);
-            }
-        })
-        .await?;
+        // 1. Download and verify (when no valid cached archive was found).
+        let archive = match active_archive {
+            Some(existing) => existing,
+            None => {
+                self.report(Phase::Downloading, already, size, None);
+                let report = self.report.clone();
+                let mut last_sent = std::time::Instant::now();
+                download::Download {
+                    http: &self.http,
+                    url: format!("{}/api/v1/games/{id}/download", self.server_url),
+                    token: &self.token,
+                    dest: temp_archive.to_path_buf(),
+                    cancel: self.cancel.clone(),
+                }
+                .run(move |done, total| {
+                    if last_sent.elapsed().as_millis() >= 250 || done == total {
+                        last_sent = std::time::Instant::now();
+                        report(Phase::Downloading, done, total, None);
+                    }
+                })
+                .await?;
 
-        // 2. Extract.
+                // 1b. Verify SHA-256 against the server.
+                if expected_sha.is_none() {
+                    self.report(Phase::Verifying, 0, size, Some("Waiting for server checksum…".into()));
+                    expected_sha = Some(self.fetch_expected_sha256().await?);
+                }
+                if let Some((expected, _)) = expected_sha.as_ref().expect("populated") {
+                    let actual = self.hash_archive(temp_archive, None).await?;
+                    if !actual.eq_ignore_ascii_case(expected) {
+                        let _ = tokio::fs::remove_file(temp_archive).await;
+                        let _ = tokio::fs::remove_file(download_part(temp_archive)).await;
+                        let _ = tokio::fs::remove_file(part_meta(temp_archive)).await;
+                        bail!(
+                            "the downloaded archive is damaged (SHA-256 mismatch) and was deleted; try installing again"
+                        );
+                    }
+                    *archive_verified = true;
+                }
+                temp_archive.to_path_buf()
+            }
+        };
+
+        // 2. Extract. The verified archive is kept until the install finishes.
         self.report(Phase::Extracting, 0, 0, None);
         let _ = tokio::fs::remove_dir_all(extracted).await;
         {
             let (archive, extracted, cancel, report) =
-                (archive.to_path_buf(), extracted.to_path_buf(), self.cancel.clone(), self.report.clone());
+                (archive.clone(), extracted.to_path_buf(), self.cancel.clone(), self.report.clone());
             tokio::task::spawn_blocking(move || {
                 let mut last_sent = std::time::Instant::now();
                 let mut progress = |done: u64, total: u64| {
@@ -202,8 +499,14 @@ impl InstallJob {
             })
             .await??;
         }
-        // The archive is no longer needed; free the space before installing.
-        let _ = tokio::fs::remove_file(archive).await;
+        // On older servers without SHA-256 support, successful extraction proves
+        // the archive is intact, so keep it if the installer later fails.
+        if !*archive_verified {
+            *archive_verified = true;
+            if !*from_kept {
+                let _ = tokio::fs::write(verified_sidecar(&archive), b"ok").await;
+            }
+        }
 
         // 3. Install.
         let target = pick_target(&self.install_root, &game.summary.title);
@@ -260,6 +563,7 @@ impl InstallJob {
             save_sync: Default::default(),
             mods: Vec::new(),
             setup,
+            external: false,
         };
         std::fs::write(target.join(MARKER_FILE), serde_json::to_vec_pretty(&record)?)
             .context("cannot write to the install folder")?;
@@ -286,7 +590,7 @@ impl InstallJob {
 
 type Uninstaller = Option<(String, InstallerKind)>;
 
-fn has_files(dir: &Path) -> bool {
+pub(crate) fn has_files(dir: &Path) -> bool {
     std::fs::read_dir(dir).map(|mut d| d.next().is_some()).unwrap_or(false)
 }
 
@@ -367,6 +671,18 @@ fn download_part(archive: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn part_meta(archive: &Path) -> PathBuf {
+    let mut name = archive.as_os_str().to_owned();
+    name.push(".part.json");
+    PathBuf::from(name)
+}
+
+fn verified_sidecar(archive: &Path) -> PathBuf {
+    let mut name = archive.as_os_str().to_owned();
+    name.push(".verified");
+    PathBuf::from(name)
+}
+
 fn tracing_warn(message: &str) {
     eprintln!("warning: {message}");
 }
@@ -378,7 +694,61 @@ pub fn now() -> i64 {
 /// Removes an installed game: runs its uninstaller when it has one, then
 /// deletes what is left of the folder. Only folders with Coffer's marker
 /// file are deleted.
+/// Builds an [`InstalledGame`] record for a game already installed outside Coffer.
+pub fn build_external_record(
+    server_url: String,
+    game: &GameDetail,
+    install_dir: PathBuf,
+    install_root: &Path,
+) -> Result<InstalledGame> {
+    if !install_dir.is_dir() {
+        bail!("That folder does not exist.");
+    }
+    let canonical_dir = std::fs::canonicalize(&install_dir).unwrap_or_else(|_| install_dir.clone());
+    let canonical_root = std::fs::canonicalize(install_root).unwrap_or_else(|_| install_root.to_path_buf());
+    if canonical_dir == canonical_root {
+        bail!("Choose the game's own folder, not the parent install folder.");
+    }
+    if !has_files(&install_dir) {
+        bail!("That folder is empty. Choose the folder where the game is installed.");
+    }
+    let launch = detect::gog_launch_target(&install_dir).or_else(|| {
+        detect::executable_candidates(&install_dir, &game.summary.title)
+            .into_iter()
+            .next()
+            .map(|exe| detect::LaunchTarget { exe, args: String::new(), working_dir: String::new() })
+    });
+    let size_bytes = dir_size(&install_dir);
+    Ok(InstalledGame {
+        game_id: game.summary.id,
+        server_url,
+        title: game.summary.title.clone(),
+        // Coffer cannot know which version was installed outside Coffer.
+        version: None,
+        file_name: game.file_name.clone(),
+        install_dir,
+        launch,
+        admin_launch: game.launch_override.clone(),
+        user_launch: game.my_launch.clone(),
+        uninstaller: None,
+        installed_at: now(),
+        size_bytes,
+        last_played_at: None,
+        play_seconds: 0,
+        save_sync: Default::default(),
+        mods: Vec::new(),
+        setup: Default::default(),
+        external: true,
+    })
+}
+
+/// Removes an installed game: runs its uninstaller when it has one, then
+/// deletes what is left of the folder. Only folders with Coffer's marker
+/// file are deleted. External installs are left untouched.
 pub async fn uninstall(game: &InstalledGame) -> Result<()> {
+    if game.external {
+        return Ok(());
+    }
     let dir = game.install_dir.clone();
     if !dir.exists() {
         return Ok(()); // Already gone; just forget it.
@@ -564,6 +934,7 @@ mod tests {
             save_sync: Default::default(),
             mods: Vec::new(),
             setup: Default::default(),
+            external: false,
         };
         assert!(uninstall(&record).await.is_err());
         assert!(install.exists());

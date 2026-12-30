@@ -28,9 +28,10 @@
     } catch (e) {
       error = errorMessage(e);
     }
-    // Refresh while a scan runs or metadata is still being fetched.
+    // Refresh while a scan runs, checksums are calculating, or metadata is still being fetched.
     const pending = (info?.metadata.counts.pending ?? 0) > 0 && info?.metadata.enabled;
-    if (info?.scan.running || pending) schedule(2500);
+    const hashing = (info?.checksums?.pending ?? 0) > 0;
+    if (info?.scan.running || pending || hashing) schedule(2500);
   }
 
   onMount(load);
@@ -93,7 +94,12 @@
       <div class="card">
         <div class="muted small">Games</div>
         <div class="big">{info.games.present}</div>
-        <div class="muted small">{formatBytes(info.games.total_size_bytes)}</div>
+        <div class="muted small">
+          {formatBytes(info.games.total_size_bytes)}
+          {#if info.checksums && info.checksums.pending > 0}
+            · hashing {info.checksums.pending} {info.checksums.pending === 1 ? 'archive' : 'archives'}…
+          {/if}
+        </div>
       </div>
       <div class="card">
         <div class="muted small">Missing files</div>

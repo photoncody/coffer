@@ -30,6 +30,7 @@ pub fn router(state: AppState) -> Router {
         .route("/games", get(games::list))
         .route("/games/{id}", get(games::detail))
         .route("/games/{id}/cover", get(games::cover))
+        .route("/games/{id}/sha256", get(games::sha256))
         .route("/games/{id}/download", get(games::download))
         .route("/games/{id}/launch", axum::routing::put(games::set_my_launch).delete(games::reset_my_launch))
         .route("/games/{id}/saves/config", get(saves::config))

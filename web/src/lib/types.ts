@@ -51,6 +51,8 @@ export interface GameDetail extends GameSummary {
   launch_override: LaunchSpec | null;
   /** The program the signed-in user chose. */
   my_launch: LaunchSpec | null;
+  /** SHA-256 of the archive on the server, if already calculated. */
+  sha256?: string | null;
 }
 
 /** A program inside the game's folder, with forward slashes. */
@@ -130,6 +132,7 @@ export interface LibraryInfo {
   scan: ScanStatus;
   scan_interval_minutes: number | null;
   games: { present: number; missing: number; total_size_bytes: number };
+  checksums?: { hashed: number; pending: number };
   metadata: {
     enabled: boolean;
     counts: Record<string, number>;

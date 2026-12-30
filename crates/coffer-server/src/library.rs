@@ -1,13 +1,15 @@
 //! Finds game archives in the library folder and keeps the `games` table in
 //! step with it. Files are never moved, renamed or written.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, Result};
 use coffer_core::filename::{ArchiveFormat, parse_file_name};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use walkdir::WalkDir;
 
@@ -29,6 +31,10 @@ pub struct Library {
     db: SqlitePool,
     lock: tokio::sync::Mutex<()>,
     status: RwLock<ScanStatus>,
+    /// Held while background hashing runs, so only one pass runs at a time.
+    hash_worker: tokio::sync::Mutex<()>,
+    /// Per-game locks so concurrent checksum requests don't hash the same file twice.
+    hashing_games: std::sync::Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 #[derive(Debug)]
@@ -41,7 +47,122 @@ struct FoundFile {
 
 impl Library {
     pub fn new(root: PathBuf, db: SqlitePool) -> Self {
-        Self { root, db, lock: tokio::sync::Mutex::new(()), status: RwLock::new(ScanStatus::default()) }
+        Self {
+            root,
+            db,
+            lock: tokio::sync::Mutex::new(()),
+            status: RwLock::new(ScanStatus::default()),
+            hash_worker: tokio::sync::Mutex::new(()),
+            hashing_games: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn game_hash_lock(&self, game_id: i64) -> Arc<tokio::sync::Mutex<()>> {
+        let mut map = self.hashing_games.lock().unwrap();
+        map.entry(game_id).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+    }
+
+    fn release_game_hash_lock(&self, game_id: i64, lock: Arc<tokio::sync::Mutex<()>>) {
+        let mut map = self.hashing_games.lock().unwrap();
+        // Only the map entry and our local `lock` hold it: safe to evict.
+        if Arc::strong_count(&lock) == 2 {
+            map.remove(&game_id);
+        }
+    }
+
+    /// Returns the archive's SHA-256 and current byte size, computing and
+    /// caching the hash when missing or when the file on disk changed.
+    /// Returns `Ok(None)` when the game is unknown, marked missing, or absent
+    /// on disk.
+    pub async fn ensure_sha256(&self, game_id: i64) -> Result<Option<(String, i64)>> {
+        type Row = (String, i64, i64, bool, Option<String>);
+        let load = || async {
+            sqlx::query_as::<_, Row>("SELECT path, size_bytes, modified_at, present, sha256 FROM games WHERE id = ?")
+                .bind(game_id)
+                .fetch_optional(&self.db)
+                .await
+        };
+
+        let Some((path, size_bytes, modified_at, present, sha256)) = load().await? else {
+            return Ok(None);
+        };
+        if !present {
+            return Ok(None);
+        }
+        let Ok(full) = resolve_in_library(&self.root, &path) else {
+            return Ok(None);
+        };
+        if let Some(hash) = sha256
+            && file_stats(&full).is_ok_and(|(s, m)| s == size_bytes && m == modified_at)
+        {
+            return Ok(Some((hash, size_bytes)));
+        }
+
+        let lock = self.game_hash_lock(game_id);
+        let result = {
+            let _guard = lock.lock().await;
+            let Some((path, size_bytes, modified_at, present, sha256)) = load().await? else {
+                return Ok(None);
+            };
+            if !present {
+                return Ok(None);
+            }
+            let Ok(full) = resolve_in_library(&self.root, &path) else {
+                return Ok(None);
+            };
+            if let Some(hash) = sha256
+                && file_stats(&full).is_ok_and(|(s, m)| s == size_bytes && m == modified_at)
+            {
+                Ok(Some((hash, size_bytes)))
+            } else {
+                let to_hash = full.clone();
+                let (hash, size, modified) = tokio::task::spawn_blocking(move || hash_file_checked(&to_hash)).await??;
+                sqlx::query("UPDATE games SET sha256 = ?, size_bytes = ?, modified_at = ? WHERE id = ?")
+                    .bind(&hash)
+                    .bind(size)
+                    .bind(modified)
+                    .bind(game_id)
+                    .execute(&self.db)
+                    .await?;
+                tracing::debug!(game_id, size_bytes = size, sha256 = %hash, "calculated archive sha256");
+                Ok(Some((hash, size)))
+            }
+        };
+        self.release_game_hash_lock(game_id, lock);
+        result
+    }
+
+    /// Computes SHA-256 checksums for every present game that does not have
+    /// one yet. Safe to call often: returns at once when a pass is running.
+    pub async fn hash_pending(&self) {
+        let Ok(_guard) = self.hash_worker.try_lock() else {
+            return;
+        };
+        let mut failed: HashSet<i64> = HashSet::new();
+        loop {
+            let batch: Vec<i64> = match sqlx::query_scalar(
+                "SELECT id FROM games WHERE present = 1 AND sha256 IS NULL ORDER BY size_bytes ASC, id ASC LIMIT 25",
+            )
+            .fetch_all(&self.db)
+            .await
+            {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::error!(error = %e, "cannot load games waiting for checksums");
+                    return;
+                }
+            };
+            let next: Vec<i64> = batch.into_iter().filter(|id| !failed.contains(id)).collect();
+            if next.is_empty() {
+                return;
+            }
+            for id in next {
+                if let Err(e) = self.ensure_sha256(id).await {
+                    tracing::warn!(game_id = id, error = %format!("{e:#}"), "calculating archive checksum failed");
+                    failed.insert(id);
+                }
+            }
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -124,6 +245,9 @@ impl Library {
                    updated_at = CASE WHEN games.size_bytes != excluded.size_bytes \
                      OR games.modified_at != excluded.modified_at OR games.present = 0 \
                      THEN excluded.updated_at ELSE games.updated_at END, \
+                   sha256 = CASE WHEN games.size_bytes != excluded.size_bytes \
+                     OR games.modified_at != excluded.modified_at \
+                     THEN NULL ELSE games.sha256 END, \
                    size_bytes = excluded.size_bytes, modified_at = excluded.modified_at, \
                    present = 1, last_seen_scan = excluded.last_seen_scan",
             )
@@ -250,6 +374,42 @@ pub fn resolve_in_library(root: &Path, rel_path: &str) -> Result<PathBuf> {
     Ok(full)
 }
 
+fn file_stats(path: &Path) -> Result<(i64, i64)> {
+    let meta = std::fs::metadata(path)?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Ok((meta.len() as i64, modified))
+}
+
+/// Streams a file into SHA-256 and checks that its size and modification time
+/// did not change while it was being read.
+fn hash_file_checked(path: &Path) -> Result<(String, i64, i64)> {
+    let (size_before, mtime_before) = file_stats(path)?;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut read_total: u64 = 0;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        read_total += n as u64;
+    }
+    let (size_after, mtime_after) = file_stats(path)?;
+    anyhow::ensure!(
+        size_before == size_after && mtime_before == mtime_after && read_total as i64 == size_before,
+        "archive changed while calculating checksum"
+    );
+    let hex: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok((hex, size_before, mtime_before))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,5 +503,47 @@ mod tests {
 
         assert!(resolve_in_library(&lib, "more/Linked.zip").is_ok());
         assert!(resolve_in_library(&lib, "more").is_err());
+    }
+
+    #[tokio::test]
+    async fn sha256_is_computed_cached_and_invalidated_on_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Alpha.zip");
+        std::fs::write(&file, b"hello world").unwrap();
+        let db = crate::db::memory().await;
+        let lib = Library::new(dir.path().to_path_buf(), db.clone());
+        lib.scan().await.unwrap();
+        let id: i64 =
+            sqlx::query_scalar("SELECT id FROM games WHERE file_name = 'Alpha.zip'").fetch_one(&db).await.unwrap();
+
+        let hex = |bytes: &[u8]| -> String { Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() };
+        let expected = hex(b"hello world");
+        let (sha, size) = lib.ensure_sha256(id).await.unwrap().unwrap();
+        assert_eq!((sha.as_str(), size), (expected.as_str(), 11));
+
+        // Unchanged scan preserves the cached hash.
+        lib.scan().await.unwrap();
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT sha256 FROM games WHERE id = ?").bind(id).fetch_one(&db).await.unwrap();
+        assert_eq!(stored.as_deref(), Some(expected.as_str()));
+
+        // Replacing the file causes ensure_sha256 to recompute immediately even before a scan.
+        std::fs::write(&file, b"updated archive content").unwrap();
+        let expected2 = hex(b"updated archive content");
+        let (sha2, size2) = lib.ensure_sha256(id).await.unwrap().unwrap();
+        assert_eq!((sha2.as_str(), size2), (expected2.as_str(), 23));
+
+        // And a scan after a size change clears the cached hash so hash_pending recalculates it.
+        std::fs::write(&file, b"v3").unwrap();
+        lib.scan().await.unwrap();
+        let cleared: Option<String> =
+            sqlx::query_scalar("SELECT sha256 FROM games WHERE id = ?").bind(id).fetch_one(&db).await.unwrap();
+        assert!(cleared.is_none());
+
+        lib.hash_pending().await;
+        let expected3 = hex(b"v3");
+        let recomputed: Option<String> =
+            sqlx::query_scalar("SELECT sha256 FROM games WHERE id = ?").bind(id).fetch_one(&db).await.unwrap();
+        assert_eq!(recomputed.as_deref(), Some(expected3.as_str()));
     }
 }

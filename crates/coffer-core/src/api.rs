@@ -101,6 +101,16 @@ pub struct GameDetail {
     /// a mod's loader). Wins over every other choice.
     #[serde(default)]
     pub my_launch: Option<LaunchSpec>,
+    /// SHA-256 (lowercase hex) of the game archive on the server, if already calculated.
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+/// `GET /api/v1/games/{id}/sha256`: checksum of a game archive on the server.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GameChecksum {
+    pub sha256: String,
+    pub size_bytes: i64,
 }
 
 /// How to start a game: a program inside its install folder.

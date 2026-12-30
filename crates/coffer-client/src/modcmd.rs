@@ -140,6 +140,20 @@ async fn install<R: Runtime>(
     .await
     .map_err(|e| format!("Downloading the mod failed: {e:#}"))?;
 
+    if let Some(expected) = info.sha256.clone() {
+        let to_hash = archive.clone();
+        let actual = tokio::task::spawn_blocking(move || {
+            crate::install::sha256_file(&to_hash, &AtomicBool::new(false), &mut |_, _| {})
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Verifying the mod archive failed: {e:#}"))?;
+        if !actual.eq_ignore_ascii_case(&expected) {
+            let _ = tokio::fs::remove_file(&archive).await;
+            return Err("The downloaded mod archive is damaged (SHA-256 mismatch) and was deleted. Try again.".into());
+        }
+    }
+
     emit(app, game_id, mod_id, "installing", None);
     let install_dir = game.install_dir.clone();
     let others = mods::owned_files(&game.mods, mod_id);

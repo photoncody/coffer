@@ -138,9 +138,11 @@ pub async fn set_user_games(
 }
 
 pub async fn library(State(state): State<AppState>, _admin: AdminUser) -> AppResult<Json<Value>> {
-    let (present, missing, total_size): (i64, i64, i64) = sqlx::query_as(
+    let (present, missing, total_size, hashed, hash_pending): (i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT COALESCE(SUM(present = 1), 0), COALESCE(SUM(present = 0), 0), \
-         COALESCE(SUM(CASE WHEN present = 1 THEN size_bytes ELSE 0 END), 0) FROM games",
+         COALESCE(SUM(CASE WHEN present = 1 THEN size_bytes ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN present = 1 AND sha256 IS NOT NULL THEN 1 ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN present = 1 AND sha256 IS NULL THEN 1 ELSE 0 END), 0) FROM games",
     )
     .fetch_one(&state.db)
     .await?;
@@ -163,6 +165,7 @@ pub async fn library(State(state): State<AppState>, _admin: AdminUser) -> AppRes
         "scan": state.library.status(),
         "scan_interval_minutes": state.config.scan_interval.map(|d| d.as_secs() / 60),
         "games": { "present": present, "missing": missing, "total_size_bytes": total_size },
+        "checksums": { "hashed": hashed, "pending": hash_pending },
         "metadata": {
             "enabled": state.igdb.is_some(),
             "counts": metadata.into_iter().collect::<std::collections::BTreeMap<_, _>>(),

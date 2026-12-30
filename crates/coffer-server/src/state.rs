@@ -54,12 +54,15 @@ impl AppState {
         self.config.data_path.join("covers")
     }
 
-    /// Scans the library in the background, then fetches missing metadata.
+    /// Scans the library in the background, then fetches missing metadata and checksums.
     pub fn spawn_scan(&self) {
         let state = self.clone();
         tokio::spawn(async move {
             match state.library.scan().await {
-                Ok(true) => state.spawn_metadata(),
+                Ok(true) => {
+                    state.spawn_metadata();
+                    state.spawn_hashing();
+                }
                 Ok(false) => tracing::debug!("scan already running"),
                 Err(e) => tracing::error!(error = %format!("{e:#}"), "library scan failed"),
             }
@@ -71,5 +74,10 @@ impl AppState {
             let db = self.db.clone();
             tokio::spawn(async move { igdb.match_pending(&db).await });
         }
+    }
+
+    pub fn spawn_hashing(&self) {
+        let library = self.library.clone();
+        tokio::spawn(async move { library.hash_pending().await });
     }
 }

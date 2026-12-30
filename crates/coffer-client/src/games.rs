@@ -242,7 +242,10 @@ pub async fn install_game<R: Runtime>(
         .json()
         .await
         .map_err(|e| format!("Unexpected answer from the server: {e}"))?;
-    let install_root = current_install_dir(&state, &state.inner.lock().await.config);
+    let (install_root, keep_archives) = {
+        let config = &state.inner.lock().await.config;
+        (current_install_dir(&state, config), config.keep_archives)
+    };
 
     let cancel = Arc::new(AtomicBool::new(false));
     let status = JobStatus {
@@ -278,7 +281,9 @@ pub async fn install_game<R: Runtime>(
             job.status.phase = phase;
             job.status.done = done;
             job.status.total = total;
-            if message.is_some() || matches!(phase, Phase::Downloading | Phase::Done) {
+            if message.is_some()
+                || matches!(phase, Phase::Downloading | Phase::Verifying | Phase::Extracting | Phase::Done)
+            {
                 job.status.message = message;
             }
             job.status.clone()
@@ -286,7 +291,16 @@ pub async fn install_game<R: Runtime>(
         let _ = emitter.emit("install-progress", &snapshot);
     });
 
-    let job = InstallJob { http: state.http.clone(), server_url: server, token, game, install_root, cancel, report };
+    let job = InstallJob {
+        http: state.http.clone(),
+        server_url: server,
+        token,
+        game,
+        install_root,
+        keep_archives,
+        cancel,
+        report,
+    };
     let queue = state.games.queue.lock().unwrap().clone().ok_or("The install queue is not running.")?;
     queue.send(job).map_err(|_| "The install queue stopped.".to_string())
 }
@@ -369,6 +383,8 @@ pub struct InstalledView {
     setup_skipped: Vec<String>,
     /// Why a patch, add-on or mod in the archive is missing.
     setup_problem: Option<String>,
+    /// True when the user linked an existing installation outside Coffer.
+    external: bool,
 }
 
 #[derive(Serialize)]
@@ -412,6 +428,7 @@ pub async fn installed_games(state: State<'_, ClientState>) -> CommandResult<Vec
             setup_steps: g.setup.steps,
             setup_skipped: g.setup.skipped,
             setup_problem: g.setup.problem,
+            external: g.external,
             mods: g
                 .mods
                 .iter()
@@ -765,14 +782,19 @@ pub struct ClientSettings {
     install_dir: PathBuf,
     is_default: bool,
     free_bytes: Option<u64>,
+    keep_archives: bool,
+    archives_dir: PathBuf,
 }
 
 async fn settings(state: &ClientState) -> ClientSettings {
     let config = state.inner.lock().await.config.clone();
     let install_dir = current_install_dir(state, &config);
+    let archives_dir = install::archives_dir(&install_dir);
     ClientSettings {
         free_bytes: platform::free_space(&install_dir),
         is_default: config.install_dir.is_none(),
+        keep_archives: config.keep_archives,
+        archives_dir,
         install_dir,
     }
 }
@@ -800,6 +822,137 @@ pub async fn choose_install_dir<R: Runtime>(
         state.save_config(|config| config.install_dir = Some(path)).await?;
     }
     Ok(settings(&state).await)
+}
+
+/// Controls whether verified game archives are kept after a successful install.
+#[tauri::command]
+pub async fn set_keep_archives(state: State<'_, ClientState>, keep: bool) -> CommandResult<ClientSettings> {
+    state.save_config(|config| config.keep_archives = keep).await?;
+    Ok(settings(&state).await)
+}
+
+/// Opens the folder where kept installer archives are stored, creating it first if needed.
+#[tauri::command]
+pub async fn open_archives_folder(state: State<'_, ClientState>) -> CommandResult<()> {
+    let install_dir = current_install_dir(&state, &state.inner.lock().await.config);
+    let dir = install::archives_dir(&install_dir);
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+    open::that_detached(&dir).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+pub struct CachedArchiveView {
+    size_bytes: u64,
+    kept: bool,
+}
+
+/// Reports whether a verified/completed archive for `game_id` is currently cached on disk.
+#[tauri::command]
+pub async fn cached_archive_info(
+    state: State<'_, ClientState>,
+    game_id: i64,
+    file_name: String,
+    format: String,
+) -> CommandResult<Option<CachedArchiveView>> {
+    let install_root = current_install_dir(&state, &state.inner.lock().await.config);
+    let ext = coffer_core::filename::ArchiveFormat::parse(&format).map(|f| f.extension()).unwrap_or("zip");
+    Ok(install::cached_archive_info(&install_root, game_id, &file_name, ext)
+        .map(|(_, size_bytes, kept)| CachedArchiveView { size_bytes, kept }))
+}
+
+/// Deletes any cached archive for `game_id` (kept or retained after a failed install).
+#[tauri::command]
+pub async fn delete_cached_archive(
+    state: State<'_, ClientState>,
+    game_id: i64,
+    file_name: String,
+    format: String,
+) -> CommandResult<()> {
+    {
+        let jobs = state.games.jobs.lock().unwrap();
+        if jobs.get(&game_id).is_some_and(|j| !matches!(j.status.phase, Phase::Done | Phase::Failed | Phase::Cancelled))
+        {
+            return Err("Cannot delete the archive while this game is being installed.".into());
+        }
+    }
+    let install_root = current_install_dir(&state, &state.inner.lock().await.config);
+    let ext = coffer_core::filename::ArchiveFormat::parse(&format).map(|f| f.extension()).unwrap_or("zip");
+    install::delete_cached_archive(&install_root, game_id, &file_name, ext).map_err(|e| format!("{e:#}"))
+}
+
+/// Lets the user point Coffer at a folder where `game_id` is already installed
+/// outside of Coffer. Returns `true` when registered, `false` if cancelled.
+#[tauri::command]
+pub async fn locate_installed_game<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, ClientState>,
+    game_id: i64,
+) -> CommandResult<bool> {
+    use tauri_plugin_dialog::DialogExt;
+    let (server, token) = state.connection().await.ok_or("This computer is not connected to a server.")?;
+    if state.games.installed.get(&server, game_id).await.is_some() {
+        return Err("This game is already installed.".into());
+    }
+    {
+        let jobs = state.games.jobs.lock().unwrap();
+        if jobs.get(&game_id).is_some_and(|j| !matches!(j.status.phase, Phase::Done | Phase::Failed | Phase::Cancelled))
+        {
+            return Err("This game is currently being installed.".into());
+        }
+    }
+    let game: GameDetail = state
+        .http
+        .get(format!("{server}/api/v1/games/{game_id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("Cannot reach {server}: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("The server refused: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Unexpected answer from the server: {e}"))?;
+
+    let title = game.summary.title.clone();
+    let dialog_app = app.clone();
+    let picked = tokio::task::spawn_blocking(move || {
+        dialog_app.dialog().file().set_title(format!("Folder where {title} is installed")).blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(folder) = picked else { return Ok(false) };
+    let path = folder.into_path().map_err(|e| e.to_string())?;
+
+    let install_root = current_install_dir(&state, &state.inner.lock().await.config);
+    let server_clone = server.clone();
+    let game_clone = game.clone();
+    let path_clone = path.clone();
+    let record = tokio::task::spawn_blocking(move || {
+        install::build_external_record(server_clone, &game_clone, path_clone, &install_root)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))?;
+
+    state
+        .games
+        .installed
+        .update(|installed| {
+            if installed.get(&server, game_id).is_some() {
+                return Err("This game is already installed.".to_string());
+            }
+            if installed.uses_dir(&path) {
+                return Err("Another game in Coffer is already using that folder.".to_string());
+            }
+            installed.insert(record);
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("{e:#}"))??;
+
+    state.games.jobs.lock().unwrap().remove(&game_id);
+    let _ = app.emit("installed-changed", game_id);
+    Ok(true)
 }
 
 #[cfg(test)]

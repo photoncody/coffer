@@ -143,6 +143,7 @@ async fn installs_a_portable_game() {
         token: server.token.clone(),
         game,
         install_root: root.path().to_path_buf(),
+        keep_archives: false,
         cancel: Arc::new(AtomicBool::new(false)),
         report,
     }
@@ -161,7 +162,7 @@ async fn installs_a_portable_game() {
     assert!(!root.path().join(".coffer-temp").exists());
     assert_eq!(
         *phases.lock().unwrap(),
-        vec![Phase::Downloading, Phase::Extracting, Phase::Installing, Phase::Finishing]
+        vec![Phase::Downloading, Phase::Verifying, Phase::Extracting, Phase::Installing, Phase::Finishing]
     );
 }
 
@@ -172,6 +173,7 @@ fn job(server: &Server, game: GameDetail, root: &std::path::Path) -> InstallJob 
         token: server.token.clone(),
         game,
         install_root: root.to_path_buf(),
+        keep_archives: false,
         cancel: Arc::new(AtomicBool::new(false)),
         report: Arc::new(|_, _, _, _| {}),
     }
@@ -280,6 +282,7 @@ async fn cancelled_install_keeps_the_partial_download_only() {
         token: server.token.clone(),
         game,
         install_root: root.path().to_path_buf(),
+        keep_archives: false,
         cancel: Arc::new(AtomicBool::new(true)),
         report: Arc::new(|_, _, _, _| {}),
     }
@@ -316,24 +319,149 @@ async fn unexpected_416_on_fresh_download_fails_instead_of_looping() {
 }
 
 #[tokio::test]
-async fn failed_extraction_cleans_up_completed_archive() {
+async fn bad_checksum_deletes_downloaded_archive() {
     let server = server().await;
     let mut game = game(&server).await;
-    // Corrupt the format expectation so extraction fails after download completes.
-    game.summary.format = coffer_core::filename::ArchiveFormat::SevenZip;
+    // Force a mismatch against what the server actually sends.
+    game.sha256 = Some("0".repeat(64));
     let root = tempfile::tempdir().unwrap();
-    let err = InstallJob {
+    let err = job(&server, game, root.path()).run().await.unwrap_err();
+    assert!(err.to_string().contains("SHA-256 mismatch"), "unexpected error: {err}");
+    assert!(!root.path().join(".coffer-temp").exists(), "corrupted archive must not be kept");
+}
+
+#[tokio::test]
+async fn verified_archive_is_kept_after_failed_install_and_reused_on_retry() {
+    let server = server().await;
+    let mut game = game(&server).await;
+    // First attempt fails during install planning (after download + SHA-256 verification).
+    game.installer = InstallerOverride {
+        mode: InstallerMode::File,
+        path: Some("Tiny Game/missing.exe".into()),
+        ..Default::default()
+    };
+    let root = tempfile::tempdir().unwrap();
+    let err = job(&server, game.clone(), root.path()).run().await.unwrap_err();
+    assert!(err.to_string().contains("missing.exe"), "unexpected error: {err}");
+
+    // Extracted temp files are gone, but the verified archive is kept.
+    let temp_dir = coffer_client_lib::install::temp_dir(root.path(), game.summary.id);
+    assert!(!temp_dir.join("extracted").exists());
+    assert!(coffer_client_lib::install::temp_archive_path(root.path(), game.summary.id, "zip").is_file());
+
+    // Retry with a working install configuration and verify it skips Downloading.
+    game.installer = InstallerOverride::default();
+    let phases = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = phases.clone();
+    let record = InstallJob {
         http: reqwest::Client::new(),
         server_url: server.url.clone(),
         token: server.token.clone(),
         game,
         install_root: root.path().to_path_buf(),
+        keep_archives: false,
         cancel: Arc::new(AtomicBool::new(false)),
-        report: Arc::new(|_, _, _, _| {}),
+        report: Arc::new(move |phase, _, _, _| {
+            let mut p = seen.lock().unwrap();
+            if p.last() != Some(&phase) {
+                p.push(phase);
+            }
+        }),
     }
     .run()
     .await
-    .unwrap_err();
-    assert!(err.to_string().contains("7z"), "unexpected error: {err}");
+    .unwrap();
+    assert!(record.install_dir.join("TinyGame.exe").is_file());
+    assert!(!phases.lock().unwrap().contains(&Phase::Downloading), "should reuse verified archive without downloading");
+    assert!(phases.lock().unwrap().contains(&Phase::Verifying));
+    // After successful install with keep_archives = false, temp archive is removed.
     assert!(!root.path().join(".coffer-temp").exists());
+}
+
+#[tokio::test]
+async fn keep_archives_retains_and_reuses_verified_archive() {
+    let server = server().await;
+    let game = game(&server).await;
+    let root = tempfile::tempdir().unwrap();
+
+    let mut first = job(&server, game.clone(), root.path());
+    first.keep_archives = true;
+    let record = first.run().await.unwrap();
+    let kept = coffer_client_lib::install::kept_archive_path(root.path(), game.summary.id, &game.file_name);
+    assert!(kept.is_file(), "expected kept archive at {}", kept.display());
+    assert!(!root.path().join(".coffer-temp").exists());
+
+    // Uninstall and reinstall: should reuse the kept archive without downloading.
+    coffer_client_lib::install::uninstall(&record).await.unwrap();
+    assert!(!record.install_dir.exists());
+
+    let phases = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = phases.clone();
+    let record2 = InstallJob {
+        http: reqwest::Client::new(),
+        server_url: server.url.clone(),
+        token: server.token.clone(),
+        game,
+        install_root: root.path().to_path_buf(),
+        keep_archives: true,
+        cancel: Arc::new(AtomicBool::new(false)),
+        report: Arc::new(move |phase, _, _, _| {
+            let mut p = seen.lock().unwrap();
+            if p.last() != Some(&phase) {
+                p.push(phase);
+            }
+        }),
+    }
+    .run()
+    .await
+    .unwrap();
+    assert!(record2.install_dir.join("TinyGame.exe").is_file());
+    assert!(!phases.lock().unwrap().contains(&Phase::Downloading));
+    assert!(kept.is_file());
+}
+
+#[tokio::test]
+async fn external_install_registers_and_uninstall_preserves_files() {
+    let server = server().await;
+    let game = game(&server).await;
+    let root = tempfile::tempdir().unwrap();
+    let existing = tempfile::tempdir().unwrap();
+    std::fs::write(existing.path().join("TinyGame.exe"), b"MZ").unwrap();
+
+    let record = coffer_client_lib::install::build_external_record(
+        server.url.clone(),
+        &game,
+        existing.path().to_path_buf(),
+        root.path(),
+    )
+    .unwrap();
+    assert!(record.external);
+    assert_eq!(record.version, None);
+    assert_eq!(record.launch.as_ref().map(|l| l.exe.as_str()), Some("TinyGame.exe"));
+    assert!(!existing.path().join(MARKER_FILE).exists());
+
+    // Uninstalling/removing an external install never deletes files on disk.
+    coffer_client_lib::install::uninstall(&record).await.unwrap();
+    assert!(existing.path().join("TinyGame.exe").is_file());
+
+    // Empty folders and the install root itself are refused.
+    let empty = tempfile::tempdir().unwrap();
+    assert!(
+        coffer_client_lib::install::build_external_record(
+            server.url.clone(),
+            &game,
+            empty.path().to_path_buf(),
+            root.path(),
+        )
+        .is_err()
+    );
+    assert!(
+        coffer_client_lib::install::build_external_record(
+            server.url.clone(),
+            &game,
+            root.path().to_path_buf(),
+            root.path(),
+        )
+        .is_err()
+    );
 }
