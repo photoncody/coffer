@@ -212,12 +212,26 @@ pub async fn remove_mod<R: Runtime>(
     emit(&app, game_id, mod_id, "removing", None);
     let dir = game.install_dir.clone();
     let files = installed_mod.files.clone();
-    let result = tokio::task::spawn_blocking(move || mods::remove(&dir, mod_id, &files))
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r.map_err(|e| format!("{e:#}")));
-    if result.is_ok() {
-        let list = game.mods.iter().filter(|m| m.mod_id != mod_id).cloned().collect();
+    let (remaining, result) =
+        match tokio::task::spawn_blocking(move || mods::remove_partial(&dir, mod_id, &files)).await {
+            Ok((rem, res)) => (rem, res.map_err(|e| format!("{e:#}"))),
+            Err(e) => (installed_mod.files.clone(), Err(e.to_string())),
+        };
+    if result.is_ok() || remaining.len() < installed_mod.files.len() {
+        let list = if result.is_ok() {
+            game.mods.iter().filter(|m| m.mod_id != mod_id).cloned().collect()
+        } else {
+            game.mods
+                .iter()
+                .cloned()
+                .map(|mut m| {
+                    if m.mod_id == mod_id {
+                        m.files = remaining.clone();
+                    }
+                    m
+                })
+                .collect()
+        };
         if let Err(e) = store_mods(&state, &server, game_id, list).await {
             release(&state, &server, game_id);
             return Err(e);

@@ -41,13 +41,31 @@ impl Drop for InFlightGuard {
     }
 }
 
+#[derive(Default)]
+struct HashWorkerState {
+    running: bool,
+    rerun: bool,
+}
+
+struct HashWorkerGuard<'a> {
+    state: &'a std::sync::Mutex<HashWorkerState>,
+}
+
+impl Drop for HashWorkerGuard<'_> {
+    fn drop(&mut self) {
+        let mut s = self.state.lock().unwrap();
+        s.running = false;
+    }
+}
+
 pub struct Library {
     root: PathBuf,
     db: SqlitePool,
     lock: tokio::sync::Mutex<()>,
     status: RwLock<ScanStatus>,
-    /// Held while background hashing runs, so only one pass runs at a time.
-    hash_worker: tokio::sync::Mutex<()>,
+    /// Coordinates background hashing passes so only one runs at a time and
+    /// any scan finishing mid-pass triggers another sweep from the smallest file.
+    hash_worker: std::sync::Mutex<HashWorkerState>,
     /// Detached in-flight hash tasks keyed by game id so concurrent callers
     /// share one disk read and client disconnects don't discard completed hashes.
     in_flight_hashes: InFlightHashes,
@@ -68,7 +86,7 @@ impl Library {
             db,
             lock: tokio::sync::Mutex::new(()),
             status: RwLock::new(ScanStatus::default()),
-            hash_worker: tokio::sync::Mutex::new(()),
+            hash_worker: std::sync::Mutex::new(HashWorkerState::default()),
             in_flight_hashes: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
@@ -135,50 +153,70 @@ impl Library {
     }
 
     /// Computes SHA-256 checksums for every present game that does not have
-    /// one yet. Safe to call often: returns at once when a pass is running.
+    /// one yet. Safe to call often: if a pass is already running, it records a
+    /// follow-up sweep from the smallest file so newly scanned or replaced
+    /// archives that sort before the current cursor are not skipped.
     pub async fn hash_pending(&self) {
-        let Ok(_guard) = self.hash_worker.try_lock() else {
-            return;
-        };
-        let mut cursor: Option<(i64, i64)> = None;
-        loop {
-            let batch: Vec<(i64, i64)> = match cursor {
-                None => {
-                    sqlx::query_as(
-                        "SELECT id, size_bytes FROM games WHERE present = 1 AND sha256 IS NULL                          ORDER BY size_bytes ASC, id ASC LIMIT 25",
-                    )
-                    .fetch_all(&self.db)
-                    .await
-                }
-                Some((last_size, last_id)) => {
-                    sqlx::query_as(
-                        "SELECT id, size_bytes FROM games WHERE present = 1 AND sha256 IS NULL                          AND (size_bytes > ? OR (size_bytes = ? AND id > ?))                          ORDER BY size_bytes ASC, id ASC LIMIT 25",
-                    )
-                    .bind(last_size)
-                    .bind(last_size)
-                    .bind(last_id)
-                    .fetch_all(&self.db)
-                    .await
-                }
-            }
-            .unwrap_or_else(|e| {
-                tracing::error!(error = %e, "cannot load games waiting for checksums");
-                Vec::new()
-            });
-            if batch.is_empty() {
+        {
+            let mut state = self.hash_worker.lock().unwrap();
+            if state.running {
+                state.rerun = true;
                 return;
             }
-            for (id, size_bytes) in batch {
-                cursor = Some((size_bytes, id));
-                match self.ensure_sha256(id).await {
-                    Ok(Some(_)) => {}
-                    Ok(None) => {
-                        tracing::debug!(game_id = id, "skipping checksum for missing archive");
+            state.running = true;
+            state.rerun = false;
+        }
+        let _guard = HashWorkerGuard { state: &self.hash_worker };
+
+        loop {
+            let mut cursor: Option<(i64, i64)> = None;
+            loop {
+                let batch: Vec<(i64, i64)> = match cursor {
+                    None => {
+                        sqlx::query_as(
+                            "SELECT id, size_bytes FROM games WHERE present = 1 AND sha256 IS NULL                              ORDER BY size_bytes ASC, id ASC LIMIT 25",
+                        )
+                        .fetch_all(&self.db)
+                        .await
                     }
-                    Err(e) => {
-                        tracing::warn!(game_id = id, error = %format!("{e:#}"), "calculating archive checksum failed");
+                    Some((last_size, last_id)) => {
+                        sqlx::query_as(
+                            "SELECT id, size_bytes FROM games WHERE present = 1 AND sha256 IS NULL                              AND (size_bytes > ? OR (size_bytes = ? AND id > ?))                              ORDER BY size_bytes ASC, id ASC LIMIT 25",
+                        )
+                        .bind(last_size)
+                        .bind(last_size)
+                        .bind(last_id)
+                        .fetch_all(&self.db)
+                        .await
                     }
                 }
+                .unwrap_or_else(|e| {
+                    tracing::error!(error = %e, "cannot load games waiting for checksums");
+                    Vec::new()
+                });
+                if batch.is_empty() {
+                    break;
+                }
+                for (id, size_bytes) in batch {
+                    cursor = Some((size_bytes, id));
+                    match self.ensure_sha256(id).await {
+                        Ok(Some(_)) => {}
+                        Ok(None) => {
+                            tracing::debug!(game_id = id, "skipping checksum for missing archive");
+                        }
+                        Err(e) => {
+                            tracing::warn!(game_id = id, error = %format!("{e:#}"), "calculating archive checksum failed");
+                        }
+                    }
+                }
+            }
+
+            let mut state = self.hash_worker.lock().unwrap();
+            if state.rerun {
+                state.rerun = false;
+            } else {
+                state.running = false;
+                return;
             }
         }
     }
@@ -664,5 +702,40 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         panic!("detached hash task did not persist sha256 after caller dropped");
+    }
+
+    #[tokio::test]
+    async fn hash_pending_reruns_for_smaller_archive_added_mid_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = vec![0x33_u8; 16 * 1024 * 1024];
+        std::fs::write(dir.path().join("large.zip"), &big).unwrap();
+
+        let db = crate::db::memory().await;
+        let lib = Arc::new(Library::new(dir.path().to_path_buf(), db.clone()));
+        lib.scan().await.unwrap();
+        let big_id: i64 =
+            sqlx::query_scalar("SELECT id FROM games WHERE file_name = 'large.zip'").fetch_one(&db).await.unwrap();
+
+        let lib_pass = lib.clone();
+        let pass = tokio::spawn(async move { lib_pass.hash_pending().await });
+
+        // Wait until the pass is actively hashing the large archive (past where a tiny file sorts).
+        for _ in 0..200 {
+            if lib.in_flight_hashes.lock().unwrap().contains_key(&big_id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+
+        // Add a smaller archive, scan, and trigger hash_pending while the first pass is still running.
+        std::fs::write(dir.path().join("tiny.zip"), b"tiny").unwrap();
+        lib.scan().await.unwrap();
+        lib.hash_pending().await;
+        pass.await.unwrap();
+
+        let tiny_sha: Option<String> =
+            sqlx::query_scalar("SELECT sha256 FROM games WHERE file_name = 'tiny.zip'").fetch_one(&db).await.unwrap();
+        let expected: String = Sha256::digest(b"tiny").iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(tiny_sha.as_deref(), Some(expected.as_str()));
     }
 }

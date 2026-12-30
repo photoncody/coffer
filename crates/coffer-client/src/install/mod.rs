@@ -197,6 +197,17 @@ pub(crate) fn dir_size(dir: &Path) -> u64 {
     total
 }
 
+/// Estimated free bytes still needed in the install folder.
+///
+/// Portable games peak at `archive + extracted` (2x archive size; moving into
+/// place on the same disk is instant). Installer games keep the verified archive
+/// until installation finishes, so peak usage is `archive + extracted + installed`
+/// (4x archive size, leaving room for an installed game up to 2x the archive).
+fn required_install_space(archive_size: u64, kind: GameKind, already_on_disk: u64) -> u64 {
+    let factor = if kind == GameKind::WindowsPortable { 2 } else { 4 };
+    archive_size.saturating_mul(factor).saturating_sub(already_on_disk)
+}
+
 fn gib(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
 }
@@ -410,14 +421,15 @@ impl InstallJob {
             }
         }
 
-        // Room for the archive (if not already present), the extracted files and the installed game.
-        let already = if active_archive.is_some() {
-            size
+        // Room for the archive (kept until install succeeds), the extracted files,
+        // and the installed game. Portable games move extracted files into place
+        // (2x peak); installers hold archive + extracted + installed (~2x) = 4x peak.
+        let already = if let Some(existing) = &active_archive {
+            tokio::fs::metadata(existing).await.map(|m| m.len()).unwrap_or(size)
         } else {
             tokio::fs::metadata(download_part(temp_archive)).await.map(|m| m.len()).unwrap_or(0)
         };
-        let factor = if game.summary.kind == GameKind::WindowsPortable { 2 } else { 3 };
-        let needed = size.saturating_mul(factor).saturating_sub(already);
+        let needed = required_install_space(size, game.summary.kind, already);
         if let Some(free) = platform::free_space(&self.install_root)
             && free < needed
         {
@@ -756,16 +768,35 @@ pub async fn remove_external_mods(installed: &InstalledStore, server: &str, game
         let files = m.files.clone();
         let mod_id = m.mod_id;
         let mod_name = m.name.clone();
-        tokio::task::spawn_blocking(move || crate::mods::remove(&dir2, mod_id, &files))
-            .await?
-            .with_context(|| format!("could not remove mod {mod_name}"))?;
-        installed
-            .update(|all| {
-                if let Some(record) = all.get_mut(server, game_id) {
-                    record.mods.retain(|item| item.mod_id != mod_id);
+        let (remaining, outcome) =
+            tokio::task::spawn_blocking(move || crate::mods::remove_partial(&dir2, mod_id, &files)).await?;
+        match outcome {
+            Ok(()) => {
+                installed
+                    .update(|all| {
+                        if let Some(record) = all.get_mut(server, game_id) {
+                            record.mods.retain(|item| item.mod_id != mod_id);
+                        }
+                    })
+                    .await?;
+            }
+            Err(e) => {
+                // Persist only the files still pending so a retry never deletes
+                // original files that were already restored in this attempt.
+                if remaining.len() < m.files.len() {
+                    let _ = installed
+                        .update(|all| {
+                            if let Some(record) = all.get_mut(server, game_id)
+                                && let Some(item) = record.mods.iter_mut().find(|item| item.mod_id == mod_id)
+                            {
+                                item.files = remaining;
+                            }
+                        })
+                        .await;
                 }
-            })
-            .await?;
+                return Err(e).with_context(|| format!("could not remove mod {mod_name}"));
+            }
+        }
     }
     Ok(())
 }
@@ -933,6 +964,14 @@ mod tests {
 
         assert_eq!(describe_code(5), "5");
         assert_eq!(describe_code(CRASHED), "3221226525 (0xC000041D)");
+    }
+
+    #[test]
+    fn free_space_estimate_accounts_for_retained_archive() {
+        assert_eq!(required_install_space(40, GameKind::WindowsSetup, 0), 160);
+        assert_eq!(required_install_space(40, GameKind::WindowsSetup, 40), 120);
+        assert_eq!(required_install_space(40, GameKind::WindowsPortable, 0), 80);
+        assert_eq!(required_install_space(40, GameKind::WindowsPortable, 40), 40);
     }
 
     #[test]

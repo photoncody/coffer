@@ -680,3 +680,65 @@ async fn external_install_registers_and_uninstall_preserves_files() {
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn partial_external_mod_removal_retry_preserves_originals() {
+    let server = server().await;
+    let game = game(&server).await;
+    let root = tempfile::tempdir().unwrap();
+    let existing = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(existing.path().join("sub")).unwrap();
+    std::fs::write(existing.path().join("TinyGame.exe"), b"MZ").unwrap();
+    std::fs::write(existing.path().join("a.txt"), b"orig-a").unwrap();
+    std::fs::write(existing.path().join("sub/b.dll"), b"orig-b").unwrap();
+
+    let mut record = coffer_client_lib::install::build_external_record(
+        server.url.clone(),
+        &game,
+        existing.path().to_path_buf(),
+        root.path(),
+    )
+    .unwrap();
+
+    let mod_src = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(mod_src.path().join("sub")).unwrap();
+    std::fs::write(mod_src.path().join("a.txt"), b"mod-a").unwrap();
+    std::fs::write(mod_src.path().join("sub/b.dll"), b"mod-b").unwrap();
+
+    let files = coffer_client_lib::mods::apply(existing.path(), "", mod_src.path(), 99, &HashMap::new()).unwrap();
+    record.mods.push(coffer_client_lib::mods::InstalledMod {
+        mod_id: 99,
+        revision: 1,
+        name: "Two-File Mod".into(),
+        version: None,
+        installed_at: 2,
+        files,
+        launch: None,
+    });
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = coffer_client_lib::installed::InstalledStore::open(store_dir.path().join("installed.json"));
+    store.update(|all| all.insert(record)).await.unwrap();
+
+    // Block restoring `sub/b.dll` with a non-empty directory so attempt 1 fails
+    // deterministically on every OS (even as root), while `a.txt` succeeds.
+    std::fs::remove_file(existing.path().join("sub/b.dll")).unwrap();
+    std::fs::create_dir_all(existing.path().join("sub/b.dll/lock")).unwrap();
+    let first = coffer_client_lib::install::remove_external_mods(&store, &server.url, game.summary.id).await;
+    assert!(first.is_err(), "partial failure should return an error");
+
+    // `a.txt` was restored and dropped from pending files; `sub/b.dll` and its backup remain.
+    assert_eq!(std::fs::read(existing.path().join("a.txt")).unwrap(), b"orig-a");
+    let pending = store.get(&server.url, game.summary.id).await.unwrap();
+    assert_eq!(pending.mods.len(), 1);
+    assert_eq!(pending.mods[0].files.len(), 1);
+    assert_eq!(pending.mods[0].files[0].path, "sub/b.dll");
+
+    // Clear the blocker and retry: both originals must survive intact and backups must be gone.
+    std::fs::remove_dir_all(existing.path().join("sub/b.dll")).unwrap();
+    coffer_client_lib::install::remove_external_mods(&store, &server.url, game.summary.id).await.unwrap();
+    assert!(store.get(&server.url, game.summary.id).await.unwrap().mods.is_empty());
+    assert_eq!(std::fs::read(existing.path().join("a.txt")).unwrap(), b"orig-a");
+    assert_eq!(std::fs::read(existing.path().join("sub/b.dll")).unwrap(), b"orig-b");
+    assert!(!existing.path().join(coffer_client_lib::mods::BACKUP_FOLDER).exists());
+}

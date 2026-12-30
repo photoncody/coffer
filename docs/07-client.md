@@ -70,7 +70,7 @@ Open a game and choose **Install**. The client then:
    - A **portable** game is moved into its folder.
 5. **Finds the program** that starts the game, from the `goggame-*.info` file GOG installers leave behind, or by looking at the game's executables.
 
-Games go into `Games` in your user folder by default, one folder per game. Change it under **Settings**; games already installed stay where they are. Under **Settings → Installer archives**, you can also choose to **keep installer archives after installing** (in the `Installers` subfolder), so reinstalling later reuses the verified archive without downloading it again. While installing, temporary files are kept in a `.coffer-temp` folder inside the install folder (on the same disk, so moving a portable game is instant) and removed afterwards. The client checks for free space first: about three times the archive size for installers, twice for portable games.
+Games go into `Games` in your user folder by default, one folder per game. Change it under **Settings**; games already installed stay where they are. Under **Settings → Installer archives**, you can also choose to **keep installer archives after installing** (in the `Installers` subfolder), so reinstalling later reuses the verified archive without downloading it again. While installing, temporary files are kept in a `.coffer-temp` folder inside the install folder (on the same disk, so moving a portable game is instant) and removed afterwards. The client checks for free space first: about four times the archive size for installers (so the verified archive stays on disk until installation succeeds), twice for portable games.
 
 Installs run one at a time; the top bar shows the current one.
 
