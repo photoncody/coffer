@@ -130,8 +130,13 @@
 
   async function uninstall() {
     const isExternal = !!installed?.external;
+    const modCount = installed?.mods.length ?? 0;
+    const modNote =
+      isExternal && modCount > 0
+        ? ` The ${modCount} ${modCount === 1 ? 'mod' : 'mods'} installed through Coffer will be removed first to restore the original files.`
+        : '';
     const prompt = isExternal
-      ? `Remove ${game.title} from Coffer? Its files in ${installed?.install_dir} will not be deleted.`
+      ? `Remove ${game.title} from Coffer? Its files in ${installed?.install_dir} will not be deleted.${modNote}`
       : `Uninstall ${game.title}? Its folder is deleted, including any saves stored inside it.`;
     const label = isExternal ? 'Remove from Coffer' : 'Uninstall';
     if (!(await ask(prompt, label))) return;
@@ -306,7 +311,7 @@
     </div>
     {#if cachedArchive}
       <p class="muted small">
-        {cachedArchive.kept ? 'A kept installer archive' : 'A verified installer archive'}
+        {cachedArchive.kept ? 'A kept installer archive' : 'An installer archive'}
         ({formatBytes(cachedArchive.size_bytes)}) is on this PC — Install will verify and reuse it without downloading
         again. · <button class="link small" type="button" onclick={deleteCached} disabled={busy}>Delete archive</button>
       </p>

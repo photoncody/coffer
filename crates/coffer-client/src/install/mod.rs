@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 use self::detect::{Installer, InstallerKind};
 use self::plan::{InstallPlan, Step};
-use crate::installed::{InstalledGame, MARKER_FILE, SetupRecord, folder_name};
+use crate::installed::{InstalledGame, InstalledStore, MARKER_FILE, SetupRecord, folder_name};
 use crate::platform;
 
 /// Where an install is.
@@ -248,12 +248,10 @@ impl InstallJob {
         (self.report)(phase, done, total, message);
     }
 
-    /// Returns the server's SHA-256 checksum for this game, or `Ok(None)` when
-    /// connected to an older server that does not provide checksums.
+    /// Fetches the server's live SHA-256 checksum for this game (validated
+    /// against the file on disk), or `Ok(None)` when connected to an older
+    /// server that does not provide `/sha256`.
     async fn fetch_expected_sha256(&self) -> Result<Option<(String, Option<i64>)>> {
-        if let Some(sha) = &self.game.sha256 {
-            return Ok(Some((sha.clone(), Some(self.game.summary.size_bytes))));
-        }
         let url = format!("{}/api/v1/games/{}/sha256", self.server_url, self.game.summary.id);
         let cancel = self.cancel.clone();
         let request = self.http.get(&url).bearer_auth(&self.token).send();
@@ -291,9 +289,11 @@ impl InstallJob {
 
     /// Runs the whole install.
     ///
-    /// - A bad download (SHA-256 mismatch) is deleted immediately so it is never kept.
-    /// - A verified archive is kept after a failed or cancelled install so the
-    ///   next attempt can verify and reuse it without re-downloading.
+    /// - A bad download (SHA-256 mismatch, or a corrupt archive on an older
+    ///   server without checksums) is deleted immediately so it is never kept.
+    /// - Complete archives stay on disk across transient checksum errors,
+    ///   cancellation during verification, or failed installs, and are always
+    ///   re-verified against the server before being reused.
     /// - After a successful install, the archive is moved to `Installers/<id>/`
     ///   when `keep_archives` is true, or deleted when false.
     pub async fn run(self) -> Result<InstalledGame> {
@@ -304,10 +304,8 @@ impl InstallJob {
         let temp_archive = temp_archive_path(&self.install_root, id, self.game.summary.format.extension());
         let kept_archive = kept_archive_path(&self.install_root, id, &self.game.file_name);
 
-        let mut archive_verified = false;
         let mut from_kept = false;
-        let result =
-            self.run_inner(&temp_archive, &kept_archive, &extracted, &mut archive_verified, &mut from_kept).await;
+        let result = self.run_inner(&temp_archive, &kept_archive, &extracted, &mut from_kept).await;
 
         let _ = tokio::fs::remove_dir_all(&extracted).await;
         if result.is_ok() {
@@ -338,11 +336,6 @@ impl InstallJob {
                 let _ = tokio::fs::remove_file(verified_sidecar(&temp_archive)).await;
                 let _ = tokio::fs::remove_dir_all(&temp).await;
             }
-        } else if !archive_verified {
-            // Never retain an unverified or corrupted complete archive.
-            // (Partial `.part` files stay untouched so interrupted downloads resume.)
-            let _ = tokio::fs::remove_file(&temp_archive).await;
-            let _ = tokio::fs::remove_file(verified_sidecar(&temp_archive)).await;
         }
         // Remove the temp folder and .coffer-temp when nothing remains.
         let _ = tokio::fs::remove_dir(&temp).await;
@@ -357,7 +350,6 @@ impl InstallJob {
         temp_archive: &Path,
         kept_archive: &Path,
         extracted: &Path,
-        archive_verified: &mut bool,
         from_kept: &mut bool,
     ) -> Result<InstalledGame> {
         let game = &self.game;
@@ -368,12 +360,12 @@ impl InstallJob {
             .await
             .with_context(|| format!("cannot create the install folder {}", self.install_root.display()))?;
 
-        // Cached server checksum: `None` means not queried yet, `Some(None)` means
-        // the server does not support SHA-256 checksums.
-        let mut expected_sha: Option<Option<(String, Option<i64>)>> =
-            game.sha256.clone().map(|sha| Some((sha, Some(game.summary.size_bytes))));
+        // Live server checksum: `None` means not queried yet, `Some(None)` means
+        // the server does not support `/sha256`.
+        let mut expected_sha: Option<Option<(String, Option<i64>)>> = None;
+        let mut server_verified = false;
 
-        // 0. Check if we already have a verified archive on disk (kept or from an earlier failed install).
+        // 0. Check if we already have an archive on disk (kept or from an earlier attempt).
         let mut active_archive: Option<PathBuf> = None;
         for (candidate, is_kept) in [(kept_archive, true), (temp_archive, false)] {
             let Ok(meta) = tokio::fs::metadata(candidate).await else { continue };
@@ -390,23 +382,22 @@ impl InstallJob {
                     if size_ok {
                         let actual = self.hash_archive(candidate, Some("Verifying cached archive…".into())).await?;
                         if actual.eq_ignore_ascii_case(expected) {
-                            *archive_verified = true;
+                            server_verified = true;
                             *from_kept = is_kept;
                             active_archive = Some(candidate.to_path_buf());
                             break;
                         }
                     }
-                    // Stale or corrupted cached archive: remove it so we download a clean copy.
+                    // Confirmed stale or corrupted cached archive: remove it so we download a clean copy.
                     let _ = tokio::fs::remove_file(candidate).await;
                     if !is_kept {
                         let _ = tokio::fs::remove_file(verified_sidecar(candidate)).await;
                     }
                 }
                 None => {
-                    // Older server without SHA-256 support: reuse only if size matches and
+                    // Older server without SHA-256 support: reuse if size matches and
                     // it was already kept or proven intact by a prior extraction.
                     if meta.len() == size && (is_kept || verified_sidecar(candidate).is_file()) {
-                        *archive_verified = true;
                         *from_kept = is_kept;
                         active_archive = Some(candidate.to_path_buf());
                         break;
@@ -460,11 +451,11 @@ impl InstallJob {
                 })
                 .await?;
 
-                // 1b. Verify SHA-256 against the server.
-                if expected_sha.is_none() {
-                    self.report(Phase::Verifying, 0, size, Some("Waiting for server checksum…".into()));
-                    expected_sha = Some(self.fetch_expected_sha256().await?);
-                }
+                // 1b. Always verify SHA-256 against the server's live checksum
+                // (so an archive replaced on disk before the next scan still matches).
+                let file_len = tokio::fs::metadata(temp_archive).await.map(|m| m.len()).unwrap_or(size);
+                self.report(Phase::Verifying, 0, file_len, Some("Waiting for server checksum…".into()));
+                expected_sha = Some(self.fetch_expected_sha256().await?);
                 if let Some((expected, _)) = expected_sha.as_ref().expect("populated") {
                     let actual = self.hash_archive(temp_archive, None).await?;
                     if !actual.eq_ignore_ascii_case(expected) {
@@ -475,7 +466,7 @@ impl InstallJob {
                             "the downloaded archive is damaged (SHA-256 mismatch) and was deleted; try installing again"
                         );
                     }
-                    *archive_verified = true;
+                    server_verified = true;
                 }
                 temp_archive.to_path_buf()
             }
@@ -484,7 +475,7 @@ impl InstallJob {
         // 2. Extract. The verified archive is kept until the install finishes.
         self.report(Phase::Extracting, 0, 0, None);
         let _ = tokio::fs::remove_dir_all(extracted).await;
-        {
+        let extract_result = {
             let (archive, extracted, cancel, report) =
                 (archive.clone(), extracted.to_path_buf(), self.cancel.clone(), self.report.clone());
             tokio::task::spawn_blocking(move || {
@@ -497,15 +488,21 @@ impl InstallJob {
                 };
                 extract::extract(&archive, format, &extracted, &cancel, &mut progress)
             })
-            .await??;
+            .await?
+        };
+        if let Err(e) = extract_result {
+            // On an older server without SHA-256 verification, a non-cancelled
+            // extraction failure means the downloaded archive may be corrupt: remove it.
+            if !server_verified && !*from_kept && !self.cancel.load(Ordering::Relaxed) {
+                let _ = tokio::fs::remove_file(&archive).await;
+                let _ = tokio::fs::remove_file(verified_sidecar(&archive)).await;
+            }
+            return Err(e);
         }
         // On older servers without SHA-256 support, successful extraction proves
         // the archive is intact, so keep it if the installer later fails.
-        if !*archive_verified {
-            *archive_verified = true;
-            if !*from_kept {
-                let _ = tokio::fs::write(verified_sidecar(&archive), b"ok").await;
-            }
+        if !server_verified && !*from_kept {
+            let _ = tokio::fs::write(verified_sidecar(&archive), b"ok").await;
         }
 
         // 3. Install.
@@ -742,11 +739,50 @@ pub fn build_external_record(
     })
 }
 
+/// Removes Coffer-installed mods from an externally linked game one at a time,
+/// updating `installed.json` after each so a partial failure never re-runs
+/// removal on a mod whose original files were already restored.
+pub async fn remove_external_mods(installed: &InstalledStore, server: &str, game_id: i64) -> Result<()> {
+    let Some(game) = installed.get(server, game_id).await else {
+        return Ok(());
+    };
+    if !game.external || !game.install_dir.exists() || game.mods.is_empty() {
+        return Ok(());
+    }
+    let dir = game.install_dir.clone();
+    let mods: Vec<_> = game.mods.into_iter().rev().collect();
+    for m in mods {
+        let dir2 = dir.clone();
+        let files = m.files.clone();
+        let mod_id = m.mod_id;
+        let mod_name = m.name.clone();
+        tokio::task::spawn_blocking(move || crate::mods::remove(&dir2, mod_id, &files))
+            .await?
+            .with_context(|| format!("could not remove mod {mod_name}"))?;
+        installed
+            .update(|all| {
+                if let Some(record) = all.get_mut(server, game_id) {
+                    record.mods.retain(|item| item.mod_id != mod_id);
+                }
+            })
+            .await?;
+    }
+    Ok(())
+}
+
 /// Removes an installed game: runs its uninstaller when it has one, then
 /// deletes what is left of the folder. Only folders with Coffer's marker
-/// file are deleted. External installs are left untouched.
+/// file are deleted. External installs are left untouched, and refused while
+/// Coffer-managed mods are still installed so backups are never stranded.
 pub async fn uninstall(game: &InstalledGame) -> Result<()> {
     if game.external {
+        if game.install_dir.exists() && !game.mods.is_empty() {
+            bail!(
+                "remove the {} installed {} before removing this game from Coffer so the original files can be restored",
+                game.mods.len(),
+                if game.mods.len() == 1 { "mod" } else { "mods" }
+            );
+        }
         return Ok(());
     }
     let dir = game.install_dir.clone();

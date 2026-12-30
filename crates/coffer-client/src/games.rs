@@ -571,18 +571,21 @@ pub async fn uninstall_game<R: Runtime>(
     if !state.games.busy.claim(&server, game_id) {
         return Err("Close the game before uninstalling it.".into());
     }
-    let result = match install::uninstall(&game).await {
-        Ok(()) => {
-            state
-                .games
-                .installed
-                .update(|installed| {
-                    installed.remove(&server, game_id);
-                })
-                .await
+    let result = async {
+        if game.external && !game.mods.is_empty() {
+            install::remove_external_mods(&state.games.installed, &server, game_id).await?;
         }
-        Err(e) => Err(e),
-    };
+        let current = state.games.installed.get(&server, game_id).await.unwrap_or(game);
+        install::uninstall(&current).await?;
+        state
+            .games
+            .installed
+            .update(|installed| {
+                installed.remove(&server, game_id);
+            })
+            .await
+    }
+    .await;
     state.games.busy.release(&server, game_id);
     result.map_err(|e| format!("{e:#}"))?;
     state.games.jobs.lock().unwrap().remove(&game_id);

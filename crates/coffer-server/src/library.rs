@@ -26,6 +26,21 @@ pub struct ScanStatus {
     pub last_missing: u64,
 }
 
+type HashOutcome = std::result::Result<Option<(String, i64)>, String>;
+type InFlightHashes = Arc<std::sync::Mutex<HashMap<i64, tokio::sync::watch::Receiver<Option<HashOutcome>>>>>;
+
+/// Ensures an `in_flight_hashes` entry is removed even if a task panics.
+struct InFlightGuard {
+    map: InFlightHashes,
+    game_id: i64,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.map.lock().unwrap().remove(&self.game_id);
+    }
+}
+
 pub struct Library {
     root: PathBuf,
     db: SqlitePool,
@@ -33,8 +48,9 @@ pub struct Library {
     status: RwLock<ScanStatus>,
     /// Held while background hashing runs, so only one pass runs at a time.
     hash_worker: tokio::sync::Mutex<()>,
-    /// Per-game locks so concurrent checksum requests don't hash the same file twice.
-    hashing_games: std::sync::Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    /// Detached in-flight hash tasks keyed by game id so concurrent callers
+    /// share one disk read and client disconnects don't discard completed hashes.
+    in_flight_hashes: InFlightHashes,
 }
 
 #[derive(Debug)]
@@ -53,20 +69,7 @@ impl Library {
             lock: tokio::sync::Mutex::new(()),
             status: RwLock::new(ScanStatus::default()),
             hash_worker: tokio::sync::Mutex::new(()),
-            hashing_games: std::sync::Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn game_hash_lock(&self, game_id: i64) -> Arc<tokio::sync::Mutex<()>> {
-        let mut map = self.hashing_games.lock().unwrap();
-        map.entry(game_id).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
-    }
-
-    fn release_game_hash_lock(&self, game_id: i64, lock: Arc<tokio::sync::Mutex<()>>) {
-        let mut map = self.hashing_games.lock().unwrap();
-        // Only the map entry and our local `lock` hold it: safe to evict.
-        if Arc::strong_count(&lock) == 2 {
-            map.remove(&game_id);
+            in_flight_hashes: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -74,16 +77,18 @@ impl Library {
     /// caching the hash when missing or when the file on disk changed.
     /// Returns `Ok(None)` when the game is unknown, marked missing, or absent
     /// on disk.
+    ///
+    /// Hashing runs in a detached task shared across callers for the same game,
+    /// so disconnecting a client never discards an in-progress hash or starts a
+    /// duplicate read.
     pub async fn ensure_sha256(&self, game_id: i64) -> Result<Option<(String, i64)>> {
         type Row = (String, i64, i64, bool, Option<String>);
-        let load = || async {
-            sqlx::query_as::<_, Row>("SELECT path, size_bytes, modified_at, present, sha256 FROM games WHERE id = ?")
+        let row: Option<Row> =
+            sqlx::query_as("SELECT path, size_bytes, modified_at, present, sha256 FROM games WHERE id = ?")
                 .bind(game_id)
                 .fetch_optional(&self.db)
-                .await
-        };
-
-        let Some((path, size_bytes, modified_at, present, sha256)) = load().await? else {
+                .await?;
+        let Some((path, size_bytes, modified_at, present, sha256)) = row else {
             return Ok(None);
         };
         if !present {
@@ -98,38 +103,35 @@ impl Library {
             return Ok(Some((hash, size_bytes)));
         }
 
-        let lock = self.game_hash_lock(game_id);
-        let result = {
-            let _guard = lock.lock().await;
-            let Some((path, size_bytes, modified_at, present, sha256)) = load().await? else {
-                return Ok(None);
-            };
-            if !present {
-                return Ok(None);
-            }
-            let Ok(full) = resolve_in_library(&self.root, &path) else {
-                return Ok(None);
-            };
-            if let Some(hash) = sha256
-                && file_stats(&full).is_ok_and(|(s, m)| s == size_bytes && m == modified_at)
-            {
-                Ok(Some((hash, size_bytes)))
+        let mut rx = {
+            let mut map = self.in_flight_hashes.lock().unwrap();
+            if let Some(existing) = map.get(&game_id) {
+                existing.clone()
             } else {
-                let to_hash = full.clone();
-                let (hash, size, modified) = tokio::task::spawn_blocking(move || hash_file_checked(&to_hash)).await??;
-                sqlx::query("UPDATE games SET sha256 = ?, size_bytes = ?, modified_at = ? WHERE id = ?")
-                    .bind(&hash)
-                    .bind(size)
-                    .bind(modified)
-                    .bind(game_id)
-                    .execute(&self.db)
-                    .await?;
-                tracing::debug!(game_id, size_bytes = size, sha256 = %hash, "calculated archive sha256");
-                Ok(Some((hash, size)))
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                map.insert(game_id, rx.clone());
+                let db = self.db.clone();
+                let root = self.root.clone();
+                let in_flight = self.in_flight_hashes.clone();
+                tokio::spawn(async move {
+                    let _guard = InFlightGuard { map: in_flight, game_id };
+                    let outcome = compute_and_store_sha256(&db, &root, game_id).await.map_err(|e| format!("{e:#}"));
+                    // Drop the guard after the DB write and before waking callers, so
+                    // any subsequent request hits the freshly updated database row.
+                    drop(_guard);
+                    let _ = tx.send(Some(outcome));
+                });
+                rx
             }
         };
-        self.release_game_hash_lock(game_id, lock);
-        result
+
+        let outcome = rx
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| anyhow::anyhow!("archive checksum task stopped unexpectedly"))?
+            .clone()
+            .expect("wait_for ensured Some");
+        outcome.map_err(|msg| anyhow::anyhow!(msg))
     }
 
     /// Computes SHA-256 checksums for every present game that does not have
@@ -138,28 +140,44 @@ impl Library {
         let Ok(_guard) = self.hash_worker.try_lock() else {
             return;
         };
-        let mut failed: HashSet<i64> = HashSet::new();
+        let mut cursor: Option<(i64, i64)> = None;
         loop {
-            let batch: Vec<i64> = match sqlx::query_scalar(
-                "SELECT id FROM games WHERE present = 1 AND sha256 IS NULL ORDER BY size_bytes ASC, id ASC LIMIT 25",
-            )
-            .fetch_all(&self.db)
-            .await
-            {
-                Ok(b) => b,
-                Err(e) => {
-                    tracing::error!(error = %e, "cannot load games waiting for checksums");
-                    return;
+            let batch: Vec<(i64, i64)> = match cursor {
+                None => {
+                    sqlx::query_as(
+                        "SELECT id, size_bytes FROM games WHERE present = 1 AND sha256 IS NULL                          ORDER BY size_bytes ASC, id ASC LIMIT 25",
+                    )
+                    .fetch_all(&self.db)
+                    .await
                 }
-            };
-            let next: Vec<i64> = batch.into_iter().filter(|id| !failed.contains(id)).collect();
-            if next.is_empty() {
+                Some((last_size, last_id)) => {
+                    sqlx::query_as(
+                        "SELECT id, size_bytes FROM games WHERE present = 1 AND sha256 IS NULL                          AND (size_bytes > ? OR (size_bytes = ? AND id > ?))                          ORDER BY size_bytes ASC, id ASC LIMIT 25",
+                    )
+                    .bind(last_size)
+                    .bind(last_size)
+                    .bind(last_id)
+                    .fetch_all(&self.db)
+                    .await
+                }
+            }
+            .unwrap_or_else(|e| {
+                tracing::error!(error = %e, "cannot load games waiting for checksums");
+                Vec::new()
+            });
+            if batch.is_empty() {
                 return;
             }
-            for id in next {
-                if let Err(e) = self.ensure_sha256(id).await {
-                    tracing::warn!(game_id = id, error = %format!("{e:#}"), "calculating archive checksum failed");
-                    failed.insert(id);
+            for (id, size_bytes) in batch {
+                cursor = Some((size_bytes, id));
+                match self.ensure_sha256(id).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        tracing::debug!(game_id = id, "skipping checksum for missing archive");
+                    }
+                    Err(e) => {
+                        tracing::warn!(game_id = id, error = %format!("{e:#}"), "calculating archive checksum failed");
+                    }
                 }
             }
         }
@@ -374,6 +392,40 @@ pub fn resolve_in_library(root: &Path, rel_path: &str) -> Result<PathBuf> {
     Ok(full)
 }
 
+async fn compute_and_store_sha256(db: &SqlitePool, root: &Path, game_id: i64) -> Result<Option<(String, i64)>> {
+    type Row = (String, i64, i64, bool, Option<String>);
+    let Some((path, size_bytes, modified_at, present, sha256)) =
+        sqlx::query_as::<_, Row>("SELECT path, size_bytes, modified_at, present, sha256 FROM games WHERE id = ?")
+            .bind(game_id)
+            .fetch_optional(db)
+            .await?
+    else {
+        return Ok(None);
+    };
+    if !present {
+        return Ok(None);
+    }
+    let Ok(full) = resolve_in_library(root, &path) else {
+        return Ok(None);
+    };
+    if let Some(hash) = sha256
+        && file_stats(&full).is_ok_and(|(s, m)| s == size_bytes && m == modified_at)
+    {
+        return Ok(Some((hash, size_bytes)));
+    }
+    let to_hash = full.clone();
+    let (hash, size, modified) = tokio::task::spawn_blocking(move || hash_file_checked(&to_hash)).await??;
+    sqlx::query("UPDATE games SET sha256 = ?, size_bytes = ?, modified_at = ? WHERE id = ?")
+        .bind(&hash)
+        .bind(size)
+        .bind(modified)
+        .bind(game_id)
+        .execute(db)
+        .await?;
+    tracing::debug!(game_id, size_bytes = size, sha256 = %hash, "calculated archive sha256");
+    Ok(Some((hash, size)))
+}
+
 fn file_stats(path: &Path) -> Result<(i64, i64)> {
     let meta = std::fs::metadata(path)?;
     let modified = meta
@@ -545,5 +597,72 @@ mod tests {
         let recomputed: Option<String> =
             sqlx::query_scalar("SELECT sha256 FROM games WHERE id = ?").bind(id).fetch_one(&db).await.unwrap();
         assert_eq!(recomputed.as_deref(), Some(expected3.as_str()));
+    }
+
+    #[tokio::test]
+    async fn hash_pending_skips_deleted_and_pages_past_many_missing_archives() {
+        let dir = tempfile::tempdir().unwrap();
+        // Create 26 small files that disappear after scan, plus 1 larger readable file.
+        for i in 0..26 {
+            std::fs::write(dir.path().join(format!("gone-{i:02}.zip")), b"x").unwrap();
+        }
+        std::fs::write(dir.path().join("keeper.zip"), b"a much larger readable archive").unwrap();
+
+        let db = crate::db::memory().await;
+        let lib = Library::new(dir.path().to_path_buf(), db.clone());
+        lib.scan().await.unwrap();
+
+        for i in 0..26 {
+            std::fs::remove_file(dir.path().join(format!("gone-{i:02}.zip"))).unwrap();
+        }
+
+        // Must finish promptly without spinning on deleted files and must hash keeper.zip past the 25-row page.
+        tokio::time::timeout(std::time::Duration::from_secs(5), lib.hash_pending())
+            .await
+            .expect("hash_pending should not spin on missing files");
+
+        let keeper_sha: Option<String> =
+            sqlx::query_scalar("SELECT sha256 FROM games WHERE file_name = 'keeper.zip'").fetch_one(&db).await.unwrap();
+        let expected: String =
+            Sha256::digest(b"a much larger readable archive").iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(keeper_sha.as_deref(), Some(expected.as_str()));
+    }
+
+    #[tokio::test]
+    async fn dropping_ensure_sha256_still_completes_and_cleans_up_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = vec![0x5a_u8; 16 * 1024 * 1024];
+        std::fs::write(dir.path().join("big.zip"), &payload).unwrap();
+
+        let db = crate::db::memory().await;
+        let lib = Arc::new(Library::new(dir.path().to_path_buf(), db.clone()));
+        lib.scan().await.unwrap();
+        let id: i64 =
+            sqlx::query_scalar("SELECT id FROM games WHERE file_name = 'big.zip'").fetch_one(&db).await.unwrap();
+
+        // Start hashing, wait until the detached task is actually in flight, then drop the caller.
+        let lib2 = lib.clone();
+        let handle = tokio::spawn(async move { lib2.ensure_sha256(id).await });
+        for _ in 0..200 {
+            if lib.in_flight_hashes.lock().unwrap().contains_key(&id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        handle.abort();
+        let _ = handle.await;
+
+        // Detached task should still complete, store the hash, and remove the in-flight entry.
+        let expected: String = Sha256::digest(&payload).iter().map(|b| format!("{b:02x}")).collect();
+        for _ in 0..50 {
+            let stored: Option<String> =
+                sqlx::query_scalar("SELECT sha256 FROM games WHERE id = ?").bind(id).fetch_one(&db).await.unwrap();
+            if stored.as_deref() == Some(expected.as_str()) {
+                assert!(lib.in_flight_hashes.lock().unwrap().is_empty());
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("detached hash task did not persist sha256 after caller dropped");
     }
 }
