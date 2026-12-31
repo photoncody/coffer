@@ -565,11 +565,13 @@ async fn keep_archives_retains_and_reuses_verified_archive() {
 
     let mut first = job(&server, game.clone(), root.path());
     first.keep_archives = true;
-    let record = first.run().await.unwrap();
+    let mut record = first.run().await.unwrap();
     let kept = coffer_client_lib::install::kept_archive_path(root.path(), game.summary.id, &game.file_name);
     assert!(kept.is_file(), "expected kept archive at {}", kept.display());
     assert!(!root.path().join(".coffer-temp").exists());
 
+    // Clear the dummy `b"MZ"` unins000.exe so Windows doesn't try to execute it during uninstall.
+    record.uninstaller = None;
     // Uninstall and reinstall: should reuse the kept archive without downloading.
     coffer_client_lib::install::uninstall(&record).await.unwrap();
     assert!(!record.install_dir.exists());
