@@ -20,6 +20,9 @@ pub struct ClientConfig {
     /// The version of Coffer the user chose to install later.
     #[serde(default)]
     pub postponed_update: Option<String>,
+    /// Keep verified game archives after a successful install.
+    #[serde(default)]
+    pub keep_archives: bool,
 }
 
 impl ClientConfig {

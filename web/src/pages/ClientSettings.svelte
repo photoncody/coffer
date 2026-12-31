@@ -62,6 +62,24 @@
       error = errorMessage(e);
     }
   }
+
+  async function toggleKeepArchives(keep: boolean) {
+    error = '';
+    try {
+      settings = await invoke<ClientSettings>('set_keep_archives', { keep });
+    } catch (e) {
+      error = errorMessage(e);
+    }
+  }
+
+  async function openArchivesFolder() {
+    error = '';
+    try {
+      await invoke('open_archives_folder');
+    } catch (e) {
+      error = errorMessage(e);
+    }
+  }
 </script>
 
 <div class="stack narrow">
@@ -75,6 +93,25 @@
       </p>
       <p class="muted small">New games are installed here, each in its own folder. Games already installed stay where they are.</p>
       <div><button class="btn" type="button" onclick={choose}>Change…</button></div>
+    {/if}
+  </div>
+  <div class="card stack">
+    <h3>Installer archives</h3>
+    {#if settings}
+      <label class="row">
+        <input
+          type="checkbox"
+          checked={settings.keep_archives}
+          onchange={(e) => toggleKeepArchives(e.currentTarget.checked)}
+        />
+        Keep installer archives after installing
+      </label>
+      <p class="muted small">
+        Downloaded archives are verified with SHA-256 against the server. Verified archives are always kept if an
+        install fails so retrying doesn't download them again. Turn this on to keep them after a successful install too,
+        in <code>{settings.archives_dir}</code>.
+      </p>
+      <div><button class="btn" type="button" onclick={openArchivesFolder}>Open archives folder</button></div>
     {/if}
   </div>
   <div class="card stack">

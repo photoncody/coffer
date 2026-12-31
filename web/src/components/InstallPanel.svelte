@@ -10,6 +10,7 @@
     refreshInstalled,
     refreshSteam,
     removeFromSteam,
+    type CachedArchive,
     type ClientSettings,
   } from '../lib/client.svelte';
   import { formatBytes, timeAgo } from '../lib/format';
@@ -30,6 +31,7 @@
   );
 
   let settings = $state<ClientSettings | null>(null);
+  let cachedArchive = $state<CachedArchive | null>(null);
   let error = $state('');
   let busy = $state(false);
 
@@ -54,8 +56,25 @@
     }
   });
 
+  async function refreshCachedArchive() {
+    cachedArchive = await invoke<CachedArchive | null>('cached_archive_info', {
+      gameId: game.id,
+      fileName: game.file_name,
+      format: game.format,
+    }).catch(() => null);
+  }
+
   onMount(async () => {
     settings = await invoke<ClientSettings>('client_settings').catch(() => null);
+    await refreshCachedArchive();
+  });
+
+  // Refresh cached archive indicator when an install finishes, fails, or is cancelled.
+  $effect(() => {
+    const phase = job?.phase;
+    if (!phase || ['done', 'failed', 'cancelled'].includes(phase)) {
+      refreshCachedArchive();
+    }
   });
 
   // Pick up launch choices made on the server or another PC, and again
@@ -89,6 +108,17 @@
   }
 
   const install = () => run(() => invoke('install_game', { gameId: game.id }));
+  const locate = () =>
+    run(async () => {
+      const added = await invoke<boolean>('locate_installed_game', { gameId: game.id });
+      if (added) await refreshInstalled();
+    });
+  const deleteCached = () =>
+    run(async () => {
+      if (!(await ask('Delete the cached installer archive for this game?', 'Delete archive'))) return;
+      await invoke('delete_cached_archive', { gameId: game.id, fileName: game.file_name, format: game.format });
+      await refreshCachedArchive();
+    });
   const cancel = () => run(() => invoke('cancel_install', { gameId: game.id }));
   const dismiss = () => run(async () => {
     await invoke('dismiss_install', { gameId: game.id });
@@ -99,12 +129,22 @@
   const toggleSteam = () => run(() => (inSteam ? removeFromSteam(game.id) : addToSteam([game.id])));
 
   async function uninstall() {
-    if (!(await ask(`Uninstall ${game.title}? Its folder is deleted, including any saves stored inside it.`, 'Uninstall')))
-      return;
+    const isExternal = !!installed?.external;
+    const modCount = installed?.mods.length ?? 0;
+    const modNote =
+      isExternal && modCount > 0
+        ? ` The ${modCount} ${modCount === 1 ? 'mod' : 'mods'} installed through Coffer will be removed first to restore the original files.`
+        : '';
+    const prompt = isExternal
+      ? `Remove ${game.title} from Coffer? Its files in ${installed?.install_dir} will not be deleted.${modNote}`
+      : `Uninstall ${game.title}? Its folder is deleted, including any saves stored inside it.`;
+    const label = isExternal ? 'Remove from Coffer' : 'Uninstall';
+    if (!(await ask(prompt, label))) return;
     run(async () => {
       await invoke('uninstall_game', { gameId: game.id });
       await refreshInstalled();
       await refreshSteam();
+      await refreshCachedArchive();
       showLaunch = false;
     });
   }
@@ -145,7 +185,7 @@
   {#if active && job}
     <div class="row">
       <strong>{phaseLabel[job.phase]}</strong>
-      {#if job.phase === 'downloading' && job.total}
+      {#if (job.phase === 'downloading' || job.phase === 'verifying') && job.total}
         <span class="muted">{formatBytes(job.done)} of {formatBytes(job.total)}</span>
       {/if}
       <div class="spacer"></div>
@@ -176,10 +216,19 @@
           {inSteam ? 'Remove from Steam' : 'Add to Steam'}
         </button>
       {/if}
-      <button class="btn danger" type="button" onclick={uninstall} disabled={busy || syncing || installed.running}>Uninstall</button>
+      {#if installed.external}
+        <button class="btn" type="button" onclick={uninstall} disabled={busy || syncing || installed.running}>
+          Remove from Coffer
+        </button>
+      {:else}
+        <button class="btn danger" type="button" onclick={uninstall} disabled={busy || syncing || installed.running}>
+          Uninstall
+        </button>
+      {/if}
     </div>
     <p class="muted small">
-      Installed in <code>{installed.install_dir}</code> · {formatBytes(installed.size_bytes)}
+      {installed.external ? 'Located in' : 'Installed in'} <code>{installed.install_dir}</code>
+      {#if installed.external}(added manually){/if} · {formatBytes(installed.size_bytes)}
       {#if installed.last_played_at}· last played {timeAgo(installed.last_played_at)}{/if}
       {#if installed.play_seconds >= 60}· {Math.round(installed.play_seconds / 3600 * 10) / 10} h played{/if}
     </p>
@@ -249,8 +298,24 @@
   {:else}
     <div class="row">
       <button class="btn primary large" type="button" data-controller-default onclick={install} disabled={busy || !game.present}>Install</button>
+      <button
+        class="btn"
+        type="button"
+        onclick={locate}
+        disabled={busy}
+        title="Point Coffer at a folder where this game is already installed"
+      >
+        Already installed…
+      </button>
       <span class="muted">{formatBytes(game.size_bytes)} download</span>
     </div>
+    {#if cachedArchive}
+      <p class="muted small">
+        {cachedArchive.kept ? 'A kept installer archive' : 'An installer archive'}
+        ({formatBytes(cachedArchive.size_bytes)}) is on this PC — Install will verify and reuse it without downloading
+        again. · <button class="link small" type="button" onclick={deleteCached} disabled={busy}>Delete archive</button>
+      </p>
+    {/if}
     {#if settings}
       <p class="muted small">
         Installs into <code>{settings.install_dir}</code>

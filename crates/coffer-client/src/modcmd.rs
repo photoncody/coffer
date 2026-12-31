@@ -140,21 +140,37 @@ async fn install<R: Runtime>(
     .await
     .map_err(|e| format!("Downloading the mod failed: {e:#}"))?;
 
+    if let Some(expected) = info.sha256.clone() {
+        let to_hash = archive.clone();
+        let actual = tokio::task::spawn_blocking(move || {
+            crate::install::sha256_file(&to_hash, &AtomicBool::new(false), &mut |_, _| {})
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Verifying the mod archive failed: {e:#}"))?;
+        if !actual.eq_ignore_ascii_case(&expected) {
+            let _ = tokio::fs::remove_file(&archive).await;
+            return Err("The downloaded mod archive is damaged (SHA-256 mismatch) and was deleted. Try again.".into());
+        }
+    }
+
     emit(app, game_id, mod_id, "installing", None);
     let install_dir = game.install_dir.clone();
     let others = mods::owned_files(&game.mods, mod_id);
-    let old_files = previous.as_ref().map(|p| p.files.clone());
+    let old_files = previous.as_ref().map(|p| p.files.clone()).unwrap_or_default();
     let (archive2, extracted2) = (archive.clone(), extracted.clone());
     let target = info.target_dir.clone();
     let strip = info.strip_top_folder;
-    let files = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<mods::ModFile>> {
+    // On failure this also returns the old revision's files still in place.
+    let files = tokio::task::spawn_blocking(move || {
         let _ = std::fs::remove_dir_all(&extracted2);
-        extract::extract(&archive2, format, &extracted2, &Arc::new(AtomicBool::new(false)), &mut |_, _| {})?;
-        // An update replaces the old revision's files.
-        if let Some(old) = &old_files {
-            mods::remove(&install_dir, mod_id, old)?;
+        if let Err(e) =
+            extract::extract(&archive2, format, &extracted2, &Arc::new(AtomicBool::new(false)), &mut |_, _| {})
+        {
+            return Err((old_files, e));
         }
-        mods::apply(&install_dir, &target, &mods::source_root(&extracted2, strip), mod_id, &others)
+        let source = mods::source_root(&extracted2, strip);
+        mods::replace(&install_dir, &target, &source, mod_id, &old_files, &others)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -175,9 +191,17 @@ async fn install<R: Runtime>(
             });
             store_mods(state, server, game_id, list).await
         }
-        Err(e) => {
-            // An update whose new files failed: the old ones are already gone.
-            if previous.is_some() {
+        Err((left, e)) => {
+            // A failed update: keep the old revision on record with the files
+            // it still has, so it can be updated or removed later. Without
+            // any left, it is gone.
+            if let Some(mut old) = previous
+                && old.files != left
+            {
+                if !left.is_empty() {
+                    old.files = left;
+                    list.push(old);
+                }
                 store_mods(state, server, game_id, list).await?;
             }
             Err(format!("Installing the mod failed: {e:#}"))
@@ -198,12 +222,26 @@ pub async fn remove_mod<R: Runtime>(
     emit(&app, game_id, mod_id, "removing", None);
     let dir = game.install_dir.clone();
     let files = installed_mod.files.clone();
-    let result = tokio::task::spawn_blocking(move || mods::remove(&dir, mod_id, &files))
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r.map_err(|e| format!("{e:#}")));
-    if result.is_ok() {
-        let list = game.mods.iter().filter(|m| m.mod_id != mod_id).cloned().collect();
+    let (remaining, result) =
+        match tokio::task::spawn_blocking(move || mods::remove_partial(&dir, mod_id, &files)).await {
+            Ok((rem, res)) => (rem, res.map_err(|e| format!("{e:#}"))),
+            Err(e) => (installed_mod.files.clone(), Err(e.to_string())),
+        };
+    if result.is_ok() || remaining.len() < installed_mod.files.len() {
+        let list = if result.is_ok() {
+            game.mods.iter().filter(|m| m.mod_id != mod_id).cloned().collect()
+        } else {
+            game.mods
+                .iter()
+                .cloned()
+                .map(|mut m| {
+                    if m.mod_id == mod_id {
+                        m.files = remaining.clone();
+                    }
+                    m
+                })
+                .collect()
+        };
         if let Err(e) = store_mods(&state, &server, game_id, list).await {
             release(&state, &server, game_id);
             return Err(e);

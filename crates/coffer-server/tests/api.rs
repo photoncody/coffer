@@ -133,6 +133,24 @@ async fn list_detail_and_ranged_download() {
 
     let (status, _, _) = send(&s.app, get("/api/v1/games/9999/download", &cookie)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // SHA-256 endpoint computes and caches the checksum on demand, and exposes it on game detail.
+    let (status, _, body) = send(&s.app, get(&format!("/api/v1/games/{alpha}/sha256"), &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    let checksum = json_body(&body);
+    let expected: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(b"0123456789").iter().map(|b| format!("{b:02x}")).collect()
+    };
+    assert_eq!(checksum["sha256"], expected);
+    assert_eq!(checksum["size_bytes"], 10);
+
+    let (status, _, body) = send(&s.app, get(&format!("/api/v1/games/{alpha}"), &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_body(&body)["sha256"], checksum["sha256"]);
+
+    let (status, _, _) = send(&s.app, get("/api/v1/games/9999/sha256", &cookie)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

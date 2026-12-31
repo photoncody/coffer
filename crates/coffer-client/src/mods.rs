@@ -158,8 +158,15 @@ pub fn apply(
 
 /// Removes a mod's files, puts back the game files it replaced and deletes
 /// folders that became empty.
-pub fn remove(install_dir: &Path, mod_id: i64, files: &[ModFile]) -> Result<()> {
+///
+/// Returns `(remaining_files, result)`. When some files cannot be deleted or
+/// restored (e.g. a DLL is locked while the game is running), their entries
+/// are returned in `remaining_files` and their backups under `.coffer-mods/`
+/// are kept intact so a retry only touches those files and never deletes
+/// originals that were already restored.
+pub fn remove_partial(install_dir: &Path, mod_id: i64, files: &[ModFile]) -> (Vec<ModFile>, Result<()>) {
     let backups = backup_dir(install_dir, mod_id);
+    let mut remaining = Vec::new();
     let mut problems = Vec::new();
     for file in files {
         let Ok(dest) = inside(install_dir, &file.path) else { continue };
@@ -167,14 +174,28 @@ pub fn remove(install_dir: &Path, mod_id: i64, files: &[ModFile]) -> Result<()> 
             && let Err(e) = std::fs::remove_file(&dest)
         {
             problems.push(format!("{}: {e}", dest.display()));
+            remaining.push(file.clone());
             continue;
         }
         if file.replaced_game_file
             && let Ok(backup) = inside(&backups, &file.path)
             && backup.is_file()
-            && let Err(e) = std::fs::rename(&backup, &dest).or_else(|_| std::fs::copy(&backup, &dest).map(|_| ()))
         {
-            problems.push(format!("{}: {e}", dest.display()));
+            let restored = std::fs::rename(&backup, &dest)
+                .or_else(|_| std::fs::copy(&backup, &dest).and_then(|_| std::fs::remove_file(&backup)));
+            if let Err(e) = restored {
+                problems.push(format!("{}: {e}", dest.display()));
+                remaining.push(file.clone());
+                continue;
+            }
+            // Remove empty parent folders inside the backup directory.
+            let mut bdir = backup.parent();
+            while let Some(d) = bdir {
+                if d == backups || !d.starts_with(&backups) || std::fs::remove_dir(d).is_err() {
+                    break;
+                }
+                bdir = d.parent();
+            }
         }
         // Delete folders the mod created, up to the install folder.
         let mut dir = dest.parent();
@@ -185,13 +206,49 @@ pub fn remove(install_dir: &Path, mod_id: i64, files: &[ModFile]) -> Result<()> 
             dir = d.parent();
         }
     }
-    let _ = std::fs::remove_dir_all(&backups);
+    if remaining.is_empty() {
+        let _ = std::fs::remove_dir_all(&backups);
+    } else {
+        let _ = std::fs::remove_dir(&backups);
+    }
     let _ = std::fs::remove_dir(install_dir.join(BACKUP_FOLDER));
     if !problems.is_empty() {
         problems.truncate(5);
-        bail!("some files could not be restored (is the game running?): {}", problems.join("; "));
+        return (
+            remaining,
+            Err(anyhow::anyhow!("some files could not be restored (is the game running?): {}", problems.join("; "))),
+        );
     }
-    Ok(())
+    (remaining, Ok(()))
+}
+
+/// Removes a mod's files, puts back the game files it replaced and deletes
+/// folders that became empty.
+pub fn remove(install_dir: &Path, mod_id: i64, files: &[ModFile]) -> Result<()> {
+    remove_partial(install_dir, mod_id, files).1
+}
+
+/// Installs a mod, or updates it: takes out the `old` revision's files, if
+/// any, then puts in the new ones from `source`.
+///
+/// On failure also returns the old files that are still in the game folder.
+/// They must stay on record: their backups are kept, and a later install
+/// would otherwise take them for the game's own files and overwrite those.
+pub fn replace(
+    install_dir: &Path,
+    target_dir: &str,
+    source: &Path,
+    mod_id: i64,
+    old: &[ModFile],
+    others: &HashMap<String, String>,
+) -> std::result::Result<Vec<ModFile>, (Vec<ModFile>, anyhow::Error)> {
+    if !old.is_empty() {
+        let (remaining, removed) = remove_partial(install_dir, mod_id, old);
+        if let Err(e) = removed {
+            return Err((remaining, e));
+        }
+    }
+    apply(install_dir, target_dir, source, mod_id, others).map_err(|e| (Vec::new(), e))
 }
 
 /// Files owned by installed mods other than `except`, for conflict checks.
@@ -242,6 +299,53 @@ mod tests {
         assert!(install.join("Data/textures").is_dir(), "the game's own folder stays");
         assert!(!install.join(BACKUP_FOLDER).exists());
         assert_eq!(read(&install.join("game.exe")).as_deref(), Some("MZ"));
+    }
+
+    #[test]
+    fn failed_update_keeps_leftover_files_on_record_and_originals_safe() {
+        let game = tempfile::tempdir().unwrap();
+        let install = game.path();
+        write(&install.join("a.txt"), "original a");
+        write(&install.join("bin/b.dll"), "original b");
+        let (r1, r2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (dir, text) in [(r1.path(), "mod r1"), (r2.path(), "mod r2")] {
+            write(&dir.join("a.txt"), text);
+            write(&dir.join("bin/b.dll"), text);
+        }
+        let none = HashMap::new();
+        let old = apply(install, "", r1.path(), 7, &none).unwrap();
+
+        // A folder in its place keeps b.dll from being restored on every OS.
+        let blocked = install.join("bin/b.dll");
+        std::fs::remove_file(&blocked).unwrap();
+        write(&blocked.join("lock"), "");
+        let (left, _) = replace(install, "", r2.path(), 7, &old, &none).unwrap_err();
+        assert_eq!(left.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["bin/b.dll"]);
+        assert_eq!(read(&install.join("a.txt")).as_deref(), Some("original a"), "nothing new was put in");
+
+        // Unblocked, with the old mod file still there: updating again works,
+        // and removing the mod brings back the game's own files.
+        std::fs::remove_dir_all(&blocked).unwrap();
+        write(&blocked, "mod r1");
+        let new = replace(install, "", r2.path(), 7, &left, &none).unwrap();
+        assert_eq!(new.len(), 2);
+        assert_eq!(read(&blocked).as_deref(), Some("mod r2"));
+        remove(install, 7, &new).unwrap();
+        assert_eq!(read(&install.join("a.txt")).as_deref(), Some("original a"));
+        assert_eq!(read(&blocked).as_deref(), Some("original b"));
+        assert!(!install.join(BACKUP_FOLDER).exists());
+    }
+
+    #[test]
+    fn failed_update_reports_nothing_left_once_the_old_files_are_out() {
+        let game = tempfile::tempdir().unwrap();
+        write(&game.path().join("a.txt"), "original a");
+        let (r1, empty) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write(&r1.path().join("a.txt"), "mod r1");
+        let old = apply(game.path(), "", r1.path(), 7, &HashMap::new()).unwrap();
+        let (left, _) = replace(game.path(), "", empty.path(), 7, &old, &HashMap::new()).unwrap_err();
+        assert!(left.is_empty());
+        assert_eq!(read(&game.path().join("a.txt")).as_deref(), Some("original a"));
     }
 
     #[test]

@@ -5,7 +5,16 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from './api';
 
-export type Phase = 'queued' | 'downloading' | 'extracting' | 'installing' | 'finishing' | 'done' | 'failed' | 'cancelled';
+export type Phase =
+  | 'queued'
+  | 'downloading'
+  | 'verifying'
+  | 'extracting'
+  | 'installing'
+  | 'finishing'
+  | 'done'
+  | 'failed'
+  | 'cancelled';
 
 export interface JobStatus {
   game_id: number;
@@ -84,12 +93,21 @@ export interface InstalledGame {
   setup_skipped: string[];
   /** Why a patch, add-on or mod in the archive is missing. */
   setup_problem: string | null;
+  /** True when the user linked a game installed outside Coffer. */
+  external: boolean;
 }
 
 export interface ClientSettings {
   install_dir: string;
   is_default: boolean;
   free_bytes: number | null;
+  keep_archives: boolean;
+  archives_dir: string;
+}
+
+export interface CachedArchive {
+  size_bytes: number;
+  kept: boolean;
 }
 
 export interface SteamInfo {
@@ -187,6 +205,7 @@ export async function initClient() {
 export const phaseLabel: Record<Phase, string> = {
   queued: 'Waiting',
   downloading: 'Downloading',
+  verifying: 'Verifying',
   extracting: 'Unpacking',
   installing: 'Installing',
   finishing: 'Finishing',

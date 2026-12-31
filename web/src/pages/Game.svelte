@@ -116,6 +116,7 @@
         <table class="facts">
           <tbody>
             <tr><th>File</th><td><code>{game.file_name}</code></td></tr>
+            {#if game.sha256}<tr><th>SHA-256</th><td><code>{game.sha256}</code></td></tr>{/if}
             <tr><th>Type</th><td>{kindLabel(game.kind)}</td></tr>
             {#if game.publishers.length}<tr><th>Publisher</th><td>{game.publishers.join(', ')}</td></tr>{/if}
             {#if game.first_release_date}<tr><th>Released</th><td>{formatDate(game.first_release_date)}</td></tr>{/if}

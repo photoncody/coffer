@@ -61,17 +61,22 @@ The numbers on the buttons count the games in each view. While you search, they 
 Open a game and choose **Install**. The client then:
 
 1. **Downloads** the archive. If the download is interrupted (or you cancel it), the next attempt continues where it stopped.
-2. **Unpacks** it. `.zip`, `.7z` and `.rar` are supported.
-3. **Installs** it:
+2. **Verifies** its SHA-256 checksum against the server. If the download is damaged, the bad archive is deleted immediately so the next attempt downloads a fresh copy. If the archive is good and the install later fails or is interrupted, the verified archive is kept so retrying skips downloading.
+3. **Unpacks** it. `.zip`, `.7z` and `.rar` are supported.
+4. **Installs** it:
    - An archive with an **installer** inside (GOG's `setup_*.exe`, other Inno Setup or NSIS installers, or an `.msi`) is installed silently into its own folder. Windows usually asks for permission when the installer starts; that prompt is Windows', not Coffer's.
    - An installer Coffer doesn't recognise opens normally; the client tells you which folder to choose.
    - **Patches, add-ons and mods** with their own installers in the same archive run after the game's, one at a time; the client shows which one is running. Windows may ask for permission for each. See [Several installers in one archive](06-library.md#several-installers-in-one-archive).
    - A **portable** game is moved into its folder.
-4. **Finds the program** that starts the game, from the `goggame-*.info` file GOG installers leave behind, or by looking at the game's executables.
+5. **Finds the program** that starts the game, from the `goggame-*.info` file GOG installers leave behind, or by looking at the game's executables.
 
-Games go into `Games` in your user folder by default, one folder per game. Change it under **Settings**; games already installed stay where they are. While installing, temporary files are kept in a `.coffer-temp` folder inside the install folder (on the same disk, so moving a portable game is instant) and removed afterwards. The client checks for free space first: about three times the archive size for installers, twice for portable games.
+Games go into `Games` in your user folder by default, one folder per game. Change it under **Settings**; games already installed stay where they are. Under **Settings → Installer archives**, you can also choose to **keep installer archives after installing** (in the `Installers` subfolder), so reinstalling later reuses the verified archive without downloading it again. While installing, temporary files are kept in a `.coffer-temp` folder inside the install folder (on the same disk, so moving a portable game is instant) and removed afterwards. The client checks for free space first: about four times the archive size for installers (so the verified archive stays on disk until installation succeeds), twice for portable games.
 
 Installs run one at a time; the top bar shows the current one.
+
+### Games already installed outside Coffer
+
+If you already installed a DRM-free game yourself, open its page in Coffer and choose **Already installed…** to point Coffer at the game's folder. Coffer detects how to start it (or lets you pick the program under **Launch options**) so you can play it, sync saves, manage mods and add it to Steam without downloading it again. Choosing **Remove from Coffer** later only unlinks the game from Coffer and never deletes its files.
 
 ## Playing
 

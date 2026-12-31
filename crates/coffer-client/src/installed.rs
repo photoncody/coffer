@@ -46,6 +46,10 @@ pub struct InstalledGame {
     pub mods: Vec<crate::mods::InstalledMod>,
     #[serde(default)]
     pub setup: SetupRecord,
+    /// True when the user pointed Coffer at a game installed outside Coffer.
+    /// Coffer never runs uninstallers or deletes the folder for external installs.
+    #[serde(default)]
+    pub external: bool,
 }
 
 /// How a game was installed. Empty for portable games and for games
@@ -195,7 +199,11 @@ impl InstalledGames {
 
     /// Install folders in use, from any server.
     pub fn uses_dir(&self, dir: &Path) -> bool {
-        self.games.values().any(|g| g.install_dir == dir)
+        let target = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        self.games.values().any(|g| {
+            let existing = std::fs::canonicalize(&g.install_dir).unwrap_or_else(|_| g.install_dir.clone());
+            existing == target
+        })
     }
 }
 
@@ -309,6 +317,7 @@ mod tests {
             save_sync: Default::default(),
             mods: Vec::new(),
             setup: Default::default(),
+            external: false,
         }
     }
 

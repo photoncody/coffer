@@ -4,7 +4,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use coffer_core::api::{
-    GameDetail, GameSummary, InstallOptions, InstallerMode, InstallerOverride, InstallerType, LaunchSpec,
+    GameChecksum, GameDetail, GameSummary, InstallOptions, InstallerMode, InstallerOverride, InstallerType, LaunchSpec,
 };
 use coffer_core::filename::{ArchiveFormat, GameKind};
 use serde::Deserialize;
@@ -56,6 +56,7 @@ pub struct GameRow {
     pub launch_exe: Option<String>,
     pub launch_args: String,
     pub launch_working_dir: String,
+    pub sha256: Option<String>,
 }
 
 pub const GAME_COLUMNS: &str = "g.id, g.path, g.file_name, g.format, g.title, g.search_title, g.version, g.release_year, g.kind, \
@@ -63,7 +64,7 @@ pub const GAME_COLUMNS: &str = "g.id, g.path, g.file_name, g.format, g.title, g.
     g.igdb_id, g.meta_name, g.description, g.first_release_date, g.genres, g.developers, g.publishers, \
     g.igdb_url, g.cover_file, g.metadata_updated_at, g.save_manifest_name, g.save_custom_paths, \
     g.installer_mode, g.installer_path, g.installer_type, g.installer_args, g.installer_ok_codes, \
-    g.installer_then, g.launch_exe, g.launch_args, g.launch_working_dir";
+    g.installer_then, g.launch_exe, g.launch_args, g.launch_working_dir, g.sha256";
 
 fn installer_mode(s: &str) -> InstallerMode {
     match s {
@@ -153,6 +154,7 @@ impl GameRow {
                 working_dir: self.launch_working_dir.clone(),
             }),
             my_launch: None,
+            sha256: self.sha256.clone(),
         }
     }
 }
@@ -213,6 +215,21 @@ pub async fn detail(
     Path(id): Path<i64>,
 ) -> AppResult<Json<GameDetail>> {
     Ok(Json(detail_for(&state, &user, id).await?))
+}
+
+/// `GET /games/{id}/sha256`: returns the archive's SHA-256 checksum,
+/// computing and caching it on demand if the background worker has not yet.
+pub async fn sha256(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<GameChecksum>> {
+    let game = visible_game(&state, &user, id).await?;
+    if !game.present {
+        return Err(AppError::NotFound);
+    }
+    let (sha256, size_bytes) = state.library.ensure_sha256(id).await?.ok_or(AppError::NotFound)?;
+    Ok(Json(GameChecksum { sha256, size_bytes }))
 }
 
 /// `PUT /games/{id}/launch`: the program that starts the game for this
