@@ -130,7 +130,7 @@
 
       <SavesPanel {game} />
 
-      <ModsPanel {game} />
+      <ModsPanel {game} onsaved={(saved) => (game = saved)} />
 
       {#if session.me?.is_admin}
         <InstallOptionsPanel {game} onsaved={(saved) => (game = saved)} />

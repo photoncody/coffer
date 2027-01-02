@@ -19,7 +19,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
 url.workspace = true
 
 argon2 = "0.5"

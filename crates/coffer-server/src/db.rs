@@ -60,3 +60,50 @@ pub async fn memory() -> SqlitePool {
     sqlx::migrate!("./migrations").run(&pool).await.unwrap();
     pool
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rebuilding_the_mods_table_keeps_mods_and_retires_old_ids() {
+        let all = sqlx::migrate!("./migrations");
+        let mut before = sqlx::migrate!("./migrations");
+        before.migrations = all.migrations.iter().filter(|m| m.version < 8).cloned().collect::<Vec<_>>().into();
+        let options = SqliteConnectOptions::from_str("sqlite::memory:").unwrap().foreign_keys(true);
+        let db = SqlitePoolOptions::new().max_connections(1).connect_with(options).await.unwrap();
+        before.run(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO games (id, path, file_name, format, title, search_title, size_bytes, modified_at, last_seen_scan, added_at, \
+             updated_at) VALUES (1, 'a.zip', 'a.zip', 'zip', 'A', 'a', 1, 0, 0, 0, 0)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO mods (id, game_id, name, target_dir, file_name, format, revision, launch_exe, created_at, \
+             updated_at) VALUES (4, 1, 'M', 'Data', 'm.7z', '7z', 3, 'x.exe', 5, 6)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        all.run(&db).await.unwrap();
+        let kept: (i64, String, String, i64, String, bool, i64) =
+            sqlx::query_as("SELECT id, name, target_dir, revision, launch_exe, use_game_folder, updated_at FROM mods")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(kept, (4, "M".into(), "Data".into(), 3, "x.exe".into(), false, 6));
+        let next = sqlx::query("INSERT INTO mods (game_id, name, created_at, updated_at) VALUES (1, 'N', 0, 0)")
+            .execute(&db)
+            .await
+            .unwrap()
+            .last_insert_rowid();
+        assert!(next > 1000, "{next}");
+        // Deleting a game still deletes its mods.
+        sqlx::query("DELETE FROM games").execute(&db).await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mods").fetch_one(&db).await.unwrap();
+        assert_eq!(left, 0);
+    }
+}

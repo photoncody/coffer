@@ -24,6 +24,7 @@ pub struct Config {
     pub oidc: Option<OidcConfig>,
     pub local_admin: Option<LocalAdminConfig>,
     pub igdb: Option<IgdbConfig>,
+    pub nexus: Option<NexusConfig>,
     pub scan_interval: Option<Duration>,
     pub session_days: i64,
     /// Save versions kept per user and game.
@@ -72,6 +73,20 @@ pub struct IgdbConfig {
 impl std::fmt::Debug for IgdbConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IgdbConfig").field("client_id", &self.client_id).finish_non_exhaustive()
+    }
+}
+
+/// Nexus Mods lookups and downloads, with the admin's own API key.
+#[derive(Clone)]
+pub struct NexusConfig {
+    pub api_key: String,
+    /// Without a trailing slash. Only tests change it.
+    pub api_url: String,
+}
+
+impl std::fmt::Debug for NexusConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NexusConfig").field("api_url", &self.api_url).finish_non_exhaustive()
     }
 }
 
@@ -137,6 +152,9 @@ impl Config {
             (None, None) => None,
             _ => bail!("set both COFFER_IGDB_CLIENT_ID and COFFER_IGDB_CLIENT_SECRET, or neither"),
         };
+
+        let nexus = get("COFFER_NEXUS_API_KEY")?
+            .map(|api_key| NexusConfig { api_key, api_url: "https://api.nexusmods.com/v1".into() });
 
         let base_url_raw = get("COFFER_BASE_URL")?;
         if base_url_raw.is_none() && oidc.is_some() {
@@ -209,6 +227,7 @@ impl Config {
             oidc,
             local_admin,
             igdb,
+            nexus,
             scan_interval: (scan_minutes > 0).then(|| Duration::from_secs(scan_minutes * 60)),
             session_days: session_days.max(1),
         })

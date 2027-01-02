@@ -64,6 +64,14 @@ Failed local logins are limited to 10 per address every 15 minutes.
 
 See [Covers and metadata (IGDB)](05-igdb.md) for how to get them.
 
+## Nexus Mods
+
+| Variable | Default | Description |
+|---|---|---|
+| `COFFER_NEXUS_API_KEY` | | Your personal Nexus Mods API key, to look up and download mods. |
+
+See [Nexus Mods](12-nexus-mods.md).
+
 ## Save sync
 
 | Variable | Default | Description |

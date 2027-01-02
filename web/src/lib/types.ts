@@ -8,6 +8,8 @@ export interface ServerStatus {
   oidc_button_label: string;
   local_login_enabled: boolean;
   metadata_enabled: boolean;
+  /** Mods can be looked up on Nexus Mods. */
+  nexus_enabled?: boolean;
 }
 
 export interface Me {
@@ -53,6 +55,17 @@ export interface GameDetail extends GameSummary {
   my_launch: LaunchSpec | null;
   /** SHA-256 of the archive on the server, if already calculated. */
   sha256?: string | null;
+  mod_settings: ModSettings;
+}
+
+/** Where a game's mods go. */
+export interface ModSettings {
+  /** Inside the game's folder; empty for the game's folder itself. */
+  folder: string;
+  /** Every mod has a folder of its own in there. */
+  own_folder: boolean;
+  /** The game's name in Nexus Mods addresses. */
+  nexus_domain: string | null;
 }
 
 /** A program inside the game's folder, with forward slashes. */
@@ -212,4 +225,49 @@ export interface ModInfo {
   updated_at: number;
   /** A program the mod brings that starts the game while it is installed. */
   launch: LaunchSpec | null;
+  author: string | null;
+  /** Goes into the game's mods folder, which `target_dir` then is. */
+  use_game_folder: boolean;
+  /** The folder the mod gets in `target_dir` if its archive has none. */
+  own_folder: string | null;
+  nexus: NexusRef | null;
+  nexus_url: string | null;
+}
+
+export interface NexusRef {
+  domain: string;
+  mod_id: number;
+}
+
+/** A mod looked up on Nexus Mods. */
+export interface NexusMod extends NexusRef {
+  url: string;
+  name: string;
+  version: string | null;
+  author: string | null;
+  summary: string | null;
+  files: NexusFile[];
+  /** The file asked for or recognized, otherwise the newest main file. */
+  file_id: number | null;
+  can_download: boolean;
+}
+
+export interface NexusFile {
+  file_id: number;
+  name: string;
+  version: string | null;
+  category: string | null;
+  file_name: string;
+  size_bytes: number;
+  uploaded_at: number;
+  /** An archive Coffer can install. */
+  supported: boolean;
+}
+
+/** A download from Nexus Mods to the server that is running or failed. */
+export interface ModImport {
+  mod_id: number;
+  done: number;
+  total: number;
+  error: string | null;
 }
