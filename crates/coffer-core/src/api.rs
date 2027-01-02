@@ -20,6 +20,9 @@ pub struct ServerStatus {
     pub oidc_button_label: String,
     pub local_login_enabled: bool,
     pub metadata_enabled: bool,
+    /// Mods can be looked up on Nexus Mods.
+    #[serde(default)]
+    pub nexus_enabled: bool,
 }
 
 /// `POST /api/v1/devices/pair/start`
@@ -104,6 +107,8 @@ pub struct GameDetail {
     /// SHA-256 (lowercase hex) of the game archive on the server, if already calculated.
     #[serde(default)]
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub mod_settings: ModSettings,
 }
 
 /// `GET /api/v1/games/{id}/sha256`: checksum of a game archive on the server.
@@ -463,6 +468,92 @@ pub struct ModInfo {
     /// game while the mod is installed.
     #[serde(default)]
     pub launch: Option<LaunchSpec>,
+    #[serde(default)]
+    pub author: Option<String>,
+    /// The mod goes into the game's mods folder, [`ModSettings::folder`],
+    /// which `target_dir` then is.
+    #[serde(default)]
+    pub use_game_folder: bool,
+    /// Every mod of this game has its own folder inside `target_dir`: the
+    /// name to give it when the archive doesn't bring one. Clients older
+    /// than this field put such an archive's files right into `target_dir`.
+    #[serde(default)]
+    pub own_folder: Option<String>,
+    /// The mod's page on Nexus Mods.
+    #[serde(default)]
+    pub nexus: Option<NexusRef>,
+    #[serde(default)]
+    pub nexus_url: Option<String>,
+}
+
+/// Where a game's mods go, as an admin set it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModSettings {
+    /// Folder inside the game's folder, forward slashes; empty for the
+    /// game's folder itself.
+    #[serde(default)]
+    pub folder: String,
+    /// Every mod has a folder of its own in there.
+    #[serde(default)]
+    pub own_folder: bool,
+    /// The game's name in Nexus Mods addresses, e.g. `x4foundations`.
+    #[serde(default)]
+    pub nexus_domain: Option<String>,
+}
+
+impl ModSettings {
+    /// Trims and checks what an admin typed.
+    pub fn cleaned(&self) -> Result<ModSettings, String> {
+        let folder = clean_relative_path(&self.folder)
+            .ok_or("the mods folder must be inside the game's folder, e.g. extensions (no .. or drive letters)")?;
+        let nexus_domain = self.nexus_domain.as_deref().map(|d| d.trim().to_lowercase()).filter(|d| !d.is_empty());
+        if nexus_domain.as_deref().is_some_and(|d| !is_nexus_domain(d)) {
+            return Err(
+                "the Nexus Mods game is the part of its address after nexusmods.com/, e.g. x4foundations".into()
+            );
+        }
+        Ok(ModSettings { folder, own_folder: self.own_folder, nexus_domain })
+    }
+}
+
+fn is_nexus_domain(domain: &str) -> bool {
+    (1..=64).contains(&domain.len())
+        && domain.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// A mod on Nexus Mods.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NexusRef {
+    /// The game's name in the address, e.g. `x4foundations`.
+    pub domain: String,
+    pub mod_id: i64,
+}
+
+impl NexusRef {
+    pub fn is_valid(&self) -> bool {
+        self.mod_id > 0 && is_nexus_domain(&self.domain)
+    }
+
+    pub fn url(&self) -> String {
+        format!("https://www.nexusmods.com/{}/mods/{}", self.domain, self.mod_id)
+    }
+}
+
+/// A folder name made from a mod's name that every operating system takes.
+pub fn mod_folder_name(name: &str) -> String {
+    let kept: String = name.chars().filter(|c| !c.is_control() && !r#"<>:"/\|?*"#.contains(*c)).take(80).collect();
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    let kept = kept.trim_matches(['.', ' ']);
+    let base = kept.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((base.starts_with("COM") || base.starts_with("LPT"))
+            && base.len() == 4
+            && base.ends_with(|c: char| c.is_ascii_digit()));
+    match kept {
+        "" => "mod".into(),
+        _ if reserved => format!("_{kept}"),
+        _ => kept.into(),
+    }
 }
 
 /// Whether a mod's target folder stays inside the game's folder on every
@@ -492,6 +583,31 @@ mod mod_tests {
         assert!(!is_safe_target_dir("Data\\..\\.."));
         assert!(!is_safe_target_dir("C:/Windows"));
         assert!(!is_safe_target_dir("./Data"));
+    }
+
+    #[test]
+    fn folder_names_work_everywhere() {
+        assert_eq!(mod_folder_name("VRO"), "VRO");
+        assert_eq!(mod_folder_name(" X4: Better  AI / UI?. "), "X4 Better AI UI");
+        assert_eq!(mod_folder_name("../.."), "mod");
+        assert_eq!(mod_folder_name("con"), "_con");
+        assert_eq!(mod_folder_name("Com1.zip"), "_Com1.zip");
+        assert_eq!(mod_folder_name("Combat"), "Combat");
+        assert!(is_safe_target_dir(&mod_folder_name("a\\..\\b")));
+    }
+
+    #[test]
+    fn mod_settings_are_cleaned() {
+        let typed = |folder: &str, domain: &str| ModSettings {
+            folder: folder.into(),
+            own_folder: true,
+            nexus_domain: Some(domain.into()),
+        };
+        let cleaned = typed("\\extensions\\", " X4Foundations ").cleaned().unwrap();
+        assert_eq!((cleaned.folder.as_str(), cleaned.nexus_domain.as_deref()), ("extensions", Some("x4foundations")));
+        assert_eq!(typed("", " ").cleaned().unwrap().nexus_domain, None);
+        assert!(typed("../x", "").cleaned().is_err());
+        assert!(typed("", "x4/../users").cleaned().is_err());
     }
 
     #[test]

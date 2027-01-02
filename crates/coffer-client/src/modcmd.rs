@@ -110,6 +110,9 @@ async fn install<R: Runtime>(
     if !is_safe_target_dir(&info.target_dir) {
         return Err("The mod's target folder is not inside the game folder.".into());
     }
+    if info.own_folder.as_ref().is_some_and(|f| f.is_empty() || f.contains('/') || !is_safe_target_dir(f)) {
+        return Err("The mod's own folder is not a valid folder name.".into());
+    }
     let previous = game.mods.iter().find(|m| m.mod_id == mod_id).cloned();
     if previous.as_ref().is_some_and(|p| p.revision >= info.revision) {
         return Err("This mod is already installed and up to date.".into());
@@ -161,6 +164,7 @@ async fn install<R: Runtime>(
     let (archive2, extracted2) = (archive.clone(), extracted.clone());
     let target = info.target_dir.clone();
     let strip = info.strip_top_folder;
+    let own_folder = info.own_folder.clone();
     // On failure this also returns the old revision's files still in place.
     let files = tokio::task::spawn_blocking(move || {
         let _ = std::fs::remove_dir_all(&extracted2);
@@ -169,7 +173,13 @@ async fn install<R: Runtime>(
         {
             return Err((old_files, e));
         }
-        let source = mods::source_root(&extracted2, strip);
+        let (source, target) = match own_folder {
+            Some(name) => match mods::own_folder_layout(&extracted2, &target, &name) {
+                Ok(layout) => layout,
+                Err(e) => return Err((old_files, e)),
+            },
+            None => (mods::source_root(&extracted2, strip), target),
+        };
         mods::replace(&install_dir, &target, &source, mod_id, &old_files, &others)
     })
     .await

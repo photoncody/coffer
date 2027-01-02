@@ -98,6 +98,90 @@ pub fn source_root(extracted: &Path, strip_top_folder: bool) -> PathBuf {
     extracted.to_path_buf()
 }
 
+/// Files people put next to a mod rather than in it.
+fn is_document(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_lowercase()).unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "txt"
+            | "md"
+            | "rtf"
+            | "pdf"
+            | "doc"
+            | "docx"
+            | "htm"
+            | "html"
+            | "url"
+            | "jpg"
+            | "jpeg"
+            | "png"
+            | "gif"
+            | "webp"
+    )
+}
+
+/// What is directly in a folder: its folders, documents, and whether there
+/// is anything else.
+fn contents(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>, bool)> {
+    let (mut folders, mut documents, mut others) = (Vec::new(), Vec::new(), false);
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            folders.push(entry.path());
+        } else if is_document(&entry.file_name().to_string_lossy()) {
+            documents.push(entry.path());
+        } else {
+            others = true;
+        }
+    }
+    Ok((folders, documents, others))
+}
+
+/// Skips the part of `target_dir` the archive already has: with
+/// `BepInEx/plugins`, an archive of `BepInEx/plugins/<mod>` or
+/// `plugins/<mod>` gives the folder `<mod>` is in.
+fn inside_target(extracted: &Path, target_dir: &str) -> Result<PathBuf> {
+    let parts: Vec<&str> = target_dir.split('/').filter(|p| !p.is_empty()).collect();
+    'starts: for start in 0..parts.len() {
+        let mut dir = extracted.to_path_buf();
+        for part in &parts[start..] {
+            let (folders, _, others) = contents(&dir)?;
+            match folders.as_slice() {
+                [only]
+                    if !others
+                        && only
+                            .file_name()
+                            .is_some_and(|n| n.to_string_lossy().to_lowercase() == part.to_lowercase()) =>
+                {
+                    dir = only.clone();
+                }
+                _ => continue 'starts,
+            }
+        }
+        return Ok(dir);
+    }
+    Ok(extracted.to_path_buf())
+}
+
+/// For games where every mod has a folder of its own in `target_dir`: what
+/// to copy, and the folder it goes into.
+///
+/// An archive that holds the mod's folder (or several) is used as it is,
+/// without documents lying next to it, which would end up between the mods.
+/// Loose files get the folder `own_folder`.
+pub fn own_folder_layout(extracted: &Path, target_dir: &str, own_folder: &str) -> Result<(PathBuf, String)> {
+    let source = inside_target(extracted, target_dir)?;
+    let (folders, documents, others) = contents(&source)?;
+    if others || folders.is_empty() {
+        let dir = if target_dir.is_empty() { own_folder.to_string() } else { format!("{target_dir}/{own_folder}") };
+        return Ok((source, dir));
+    }
+    for document in documents {
+        std::fs::remove_file(document)?;
+    }
+    Ok((source, target_dir.to_string()))
+}
+
 /// Copies a mod's files from `source` into `install_dir/target_dir`.
 ///
 /// `others` maps every file owned by another installed mod (relative path)
@@ -381,6 +465,45 @@ mod tests {
         // Two top-level entries: nothing to strip.
         write(&extracted.path().join("readme.txt"), "x");
         assert_eq!(source_root(extracted.path(), true), extracted.path());
+    }
+
+    #[test]
+    fn mods_get_a_folder_of_their_own() {
+        // Archive, target folder -> where its files end up.
+        let cases: &[(&[&str], &str, &[&str])] = &[
+            (
+                &["vro/content.xml", "vro/t/0001.xml"],
+                "extensions",
+                &["extensions/vro/content.xml", "extensions/vro/t/0001.xml"],
+            ),
+            (
+                &["content.xml", "t/0001.xml", "readme.txt"],
+                "extensions",
+                &["extensions/My Mod/content.xml", "extensions/My Mod/readme.txt", "extensions/My Mod/t/0001.xml"],
+            ),
+            (&["Extensions/vro/content.xml", "readme.txt"], "extensions", &["extensions/vro/content.xml"]),
+            (
+                &["a/content.xml", "b/content.xml", "READ ME.TXT"],
+                "extensions",
+                &["extensions/a/content.xml", "extensions/b/content.xml"],
+            ),
+            (&["BepInEx/plugins/foo.dll"], "BepInEx/plugins", &["BepInEx/plugins/My Mod/foo.dll"]),
+            (&["plugins/foo/foo.dll"], "BepInEx/plugins", &["BepInEx/plugins/foo/foo.dll"]),
+            (&["foo.pak"], "", &["My Mod/foo.pak"]),
+            (&["readme.txt"], "extensions", &["extensions/My Mod/readme.txt"]),
+        ];
+        for (archive, target, expected) in cases {
+            let game = tempfile::tempdir().unwrap();
+            let extracted = tempfile::tempdir().unwrap();
+            for file in *archive {
+                write(&extracted.path().join(file), "x");
+            }
+            let (source, dir) = own_folder_layout(extracted.path(), target, "My Mod").unwrap();
+            let files = apply(game.path(), &dir, &source, 1, &HashMap::new()).unwrap();
+            let mut paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
+            paths.sort();
+            assert_eq!(paths, *expected, "{archive:?}");
+        }
     }
 
     #[test]

@@ -56,12 +56,16 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/games/{id}/metadata", post(admin::set_metadata))
         .route("/admin/games/{id}/saves", axum::routing::put(saves::admin_set))
         .route("/admin/games/{id}/install-options", axum::routing::put(games::set_install_options))
+        .route("/admin/games/{id}/mod-settings", axum::routing::put(games::set_mod_settings))
+        .route("/admin/games/{id}/mod-lookup", post(mods::nexus_lookup))
+        .route("/admin/games/{id}/mod-imports", get(mods::imports))
         .route("/admin/games/{id}/mods", post(mods::create))
         .route("/admin/games/{id}/mods/{mod_id}", axum::routing::put(mods::update).delete(mods::delete))
         .route(
             "/admin/games/{id}/mods/{mod_id}/file",
             axum::routing::put(mods::upload).layer(DefaultBodyLimit::disable()),
         )
+        .route("/admin/games/{id}/mods/{mod_id}/nexus", post(mods::nexus_import))
         .route("/admin/saves/manifest", get(saves::manifest_status))
         .route("/admin/saves/manifest/refresh", post(saves::manifest_refresh))
         .route("/admin/saves/manifest/search", get(saves::manifest_search))

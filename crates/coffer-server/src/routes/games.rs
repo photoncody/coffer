@@ -5,6 +5,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use coffer_core::api::{
     GameChecksum, GameDetail, GameSummary, InstallOptions, InstallerMode, InstallerOverride, InstallerType, LaunchSpec,
+    ModSettings,
 };
 use coffer_core::filename::{ArchiveFormat, GameKind};
 use serde::Deserialize;
@@ -57,6 +58,9 @@ pub struct GameRow {
     pub launch_args: String,
     pub launch_working_dir: String,
     pub sha256: Option<String>,
+    pub mods_dir: String,
+    pub mods_own_folder: bool,
+    pub nexus_domain: Option<String>,
 }
 
 pub const GAME_COLUMNS: &str = "g.id, g.path, g.file_name, g.format, g.title, g.search_title, g.version, g.release_year, g.kind, \
@@ -64,7 +68,8 @@ pub const GAME_COLUMNS: &str = "g.id, g.path, g.file_name, g.format, g.title, g.
     g.igdb_id, g.meta_name, g.description, g.first_release_date, g.genres, g.developers, g.publishers, \
     g.igdb_url, g.cover_file, g.metadata_updated_at, g.save_manifest_name, g.save_custom_paths, \
     g.installer_mode, g.installer_path, g.installer_type, g.installer_args, g.installer_ok_codes, \
-    g.installer_then, g.launch_exe, g.launch_args, g.launch_working_dir, g.sha256";
+    g.installer_then, g.launch_exe, g.launch_args, g.launch_working_dir, g.sha256, \
+    g.mods_dir, g.mods_own_folder, g.nexus_domain";
 
 fn installer_mode(s: &str) -> InstallerMode {
     match s {
@@ -155,6 +160,11 @@ impl GameRow {
             }),
             my_launch: None,
             sha256: self.sha256.clone(),
+            mod_settings: ModSettings {
+                folder: self.mods_dir.clone(),
+                own_folder: self.mods_own_folder,
+                nexus_domain: self.nexus_domain.clone(),
+            },
         }
     }
 }
@@ -307,6 +317,39 @@ pub async fn set_install_options(
     .execute(&state.db)
     .await?;
     tracing::info!(game_id = id, admin = %admin.username, "install options changed");
+    Ok(Json(detail_for(&state, &admin, id).await?))
+}
+
+/// `PUT /admin/games/{id}/mod-settings`: the folder the game's mods go into.
+/// When it changes, clients are offered an update of the mods in it.
+pub async fn set_mod_settings(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(id): Path<i64>,
+    Json(settings): Json<ModSettings>,
+) -> AppResult<Json<GameDetail>> {
+    let old = visible_game(&state, &admin, id).await?;
+    let new = settings.cleaned().map_err(AppError::BadRequest)?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("UPDATE games SET mods_dir = ?, mods_own_folder = ?, nexus_domain = ? WHERE id = ?")
+        .bind(&new.folder)
+        .bind(new.own_folder)
+        .bind(&new.nexus_domain)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if (&old.mods_dir, old.mods_own_folder) != (&new.folder, new.own_folder) {
+        sqlx::query(
+            "UPDATE mods SET revision = revision + 1, updated_at = ? \
+             WHERE game_id = ? AND use_game_folder = 1 AND file_name IS NOT NULL",
+        )
+        .bind(now())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    tracing::info!(game_id = id, admin = %admin.username, folder = %new.folder, "mod settings changed");
     Ok(Json(detail_for(&state, &admin, id).await?))
 }
 

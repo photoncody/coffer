@@ -29,6 +29,9 @@ services:
       # COFFER_IGDB_CLIENT_ID: change-me
       # COFFER_IGDB_CLIENT_SECRET: change-me
 
+      # Optional: look up mods on Nexus Mods, see docs/12-nexus-mods.md
+      # COFFER_NEXUS_API_KEY: change-me
+
       # Your reverse proxy's address or network (docs/04-reverse-proxy.md)
       # COFFER_TRUSTED_PROXIES: 172.16.0.0/12
 

@@ -11,7 +11,7 @@ Point Coffer at the folder where you keep your GOG (and similar) game archives. 
 - **Your library as it is.** Reads `.zip`, `.rar` and `.7z` archives in place, read-only. Understands GameVault's file name tags (`(W_S)`, `(v1.2)`, `(2017)`, …), so a GameVault library works without renaming.
 - **Web UI.** Browse, search and download from any browser. Downloads resume after interruptions.
 - **Steam.** Add installed games to Steam with one click, for Steam Input, the overlay and Big Picture. They still start through Coffer, so saves keep syncing.
-- **Mods.** Admins upload mods for a game; the client installs, updates and removes them cleanly, putting back any game files they replaced.
+- **Mods.** Admins upload mods for a game, or look them up on Nexus Mods; the client installs, updates and removes them cleanly, putting back any game files they replaced.
 - **Covers and descriptions** from IGDB, with a manual fix when the automatic match is wrong.
 - **Save sync, free.** Saves follow you between PCs when you play from the client, with every version kept on your server and a choice when two PCs disagree. Save locations for 20,000+ games come from the Ludusavi manifest (PCGamingWiki).
 - **Single sign-on** with any OpenID Connect provider (Authentik, Keycloak, Authelia, Pocket ID, …). Admin and user groups come from your identity provider. A local admin account is the fallback for when SSO is down.
@@ -46,6 +46,7 @@ The same pages are available inside Coffer under **Docs**.
 9. [Mods](docs/09-mods.md)
 10. [Roadmap](docs/10-roadmap.md)
 11. [Development](docs/11-development.md)
+12. [Nexus Mods](docs/12-nexus-mods.md): look up and download mods
 
 ## Credits
 

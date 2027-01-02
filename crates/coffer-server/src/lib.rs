@@ -6,6 +6,7 @@ pub mod db;
 pub mod error;
 pub mod library;
 pub mod metadata;
+pub mod nexus;
 pub mod routes;
 pub mod saves;
 pub mod state;

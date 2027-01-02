@@ -195,7 +195,7 @@ async fn admin_uploads_and_players_download() {
     let (_, edited, _) = send(&s.app, req).await;
     assert_eq!(
         (edited["name"].as_str(), edited["version"].as_str(), edited["revision"].as_i64()),
-        (Some("HD"), Some("2.0"), Some(2))
+        (Some("HD"), Some("2.0"), Some(3))
     );
     let req =
         admin(&s, "DELETE", &format!("/api/v1/admin/games/{other}/mods/{mod_id}"), Body::empty(), "application/json");

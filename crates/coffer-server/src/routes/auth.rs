@@ -20,6 +20,7 @@ pub async fn status(State(state): State<AppState>) -> Json<ServerStatus> {
         oidc_button_label: state.config.oidc.as_ref().map(|o| o.button_label.clone()).unwrap_or_default(),
         local_login_enabled: state.config.local_admin.is_some(),
         metadata_enabled: state.igdb.is_some(),
+        nexus_enabled: state.nexus.is_some(),
     })
 }
 

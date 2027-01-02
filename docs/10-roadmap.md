@@ -31,7 +31,8 @@ Coffer is built in stages. Each stage is usable on its own.
 
 - Admins upload mod archives for a game in the web UI, with the folder they belong in.
 - The client installs, updates and removes them, recording every file it writes and putting back game files a mod replaced.
-- See [Mods](09-mods.md).
+- One mods folder per game, and details and downloads from Nexus Mods.
+- See [Mods](09-mods.md) and [Nexus Mods](12-nexus-mods.md).
 
 ## 5. Steam (done)
 
