@@ -45,6 +45,8 @@ pub struct InstallerCommand {
     pub args: String,
     /// The installer shows its own window and the user follows it.
     pub interactive: bool,
+    /// Where an Inno Setup installer was asked to write its log.
+    pub log: Option<PathBuf>,
 }
 
 impl Installer {
@@ -63,7 +65,7 @@ impl Installer {
         let interactive = self.interactive || self.kind == InstallerKind::Unknown;
         let msi = self.kind == InstallerKind::Msi;
         let package = || format!("/i \"{}\"", self.path.display());
-        let args = match &self.custom_args {
+        let mut args = match &self.custom_args {
             Some(custom) => {
                 let custom = custom.replace("{dir}", &target.display().to_string());
                 if msi { format!("{} {custom}", package()) } else { custom }
@@ -79,7 +81,19 @@ impl Installer {
             None => self.silent_args(target).unwrap_or_default(),
         };
         let program = if self.kind == InstallerKind::Msi { PathBuf::from("msiexec.exe") } else { self.path.clone() };
-        InstallerCommand { program, args, interactive }
+        // The log tells whether an installer that crashed had finished.
+        let log = (self.kind == InstallerKind::Inno && !sets_log(&args)).then(|| {
+            let mut name = self.path.clone().into_os_string();
+            name.push(".coffer.log");
+            PathBuf::from(name)
+        });
+        if let Some(log) = &log {
+            if !args.is_empty() {
+                args.push(' ');
+            }
+            args.push_str(&format!("/LOG=\"{}\"", log.display()));
+        }
+        InstallerCommand { program, args, interactive, log }
     }
 
     /// Command-line arguments for an unattended install into `target`.
@@ -101,6 +115,25 @@ impl Installer {
             InstallerKind::Unknown => None,
         }
     }
+}
+
+/// Whether Inno Setup arguments already ask for a log.
+fn sets_log(args: &str) -> bool {
+    let args = args.to_lowercase();
+    args.contains("/log=") || args.split_whitespace().any(|a| a == "/log")
+}
+
+/// Whether an exit code is Windows' own for a program that crashed, such as
+/// 0xC0000005 (access violation) or 0xC000041D (a crash in a window callback).
+pub fn is_crash(code: u32) -> bool {
+    code >> 16 == 0xC000
+}
+
+/// Whether an Inno Setup log says that everything was installed. Inno writes
+/// this line once all files are in place and the uninstaller is registered,
+/// and never when it failed or rolled back.
+pub fn inno_log_succeeded(log: &[u8]) -> bool {
+    String::from_utf8_lossy(log).lines().any(|l| l.trim_end().ends_with("   Installation process succeeded."))
 }
 
 /// If a folder holds nothing but one sub-folder, that sub-folder (archives
@@ -313,14 +346,39 @@ mod tests {
     }
 
     #[test]
+    fn tells_a_finished_installer_from_a_crashed_one() {
+        assert!(is_crash(0xC000041D) && is_crash(0xC0000005));
+        // Inno's own codes, a restart, and -1.
+        assert!(![0, 1, 4, 8, 3010, u32::MAX].into_iter().any(is_crash));
+
+        let finished = b"\xef\xbb\xbf2027-01-02 01:00:00.000   Starting the installation process.\r\n\
+            2027-01-02 01:00:09.000   Installation process succeeded.\r\n\
+            2027-01-02 01:00:09.100   Deinitializing Setup.\r\n";
+        assert!(inno_log_succeeded(finished));
+        let rolled_back = b"2027-01-02 01:00:00.000   Starting the installation process.\r\n\
+            2027-01-02 01:00:09.000   Rolling back changes.\r\n";
+        assert!(!inno_log_succeeded(rolled_back) && !inno_log_succeeded(b""));
+    }
+
+    #[test]
     fn installer_commands() {
         let target = Path::new("D:/Games/My Game");
         let inno = Installer::new("setup.exe".into(), InstallerKind::Inno).command(target);
         assert_eq!(inno.program, PathBuf::from("setup.exe"));
         assert!(!inno.interactive && inno.args.contains("/VERYSILENT"));
+        assert!(inno.args.ends_with(" /LOG=\"setup.exe.coffer.log\""), "{}", inno.args);
+        assert_eq!(inno.log, Some("setup.exe.coffer.log".into()));
 
         let other = Installer::new("setup.exe".into(), InstallerKind::Unknown).command(target);
-        assert!(other.interactive && other.args.is_empty());
+        assert!(other.interactive && other.args.is_empty() && other.log.is_none());
+
+        // An admin's own log is left alone.
+        let mut logged = Installer::new("setup.exe".into(), InstallerKind::Inno);
+        for (args, ours) in [("/SILENT", true), ("/SILENT /Log=C:/x.txt", false), ("/LOG /SILENT", false)] {
+            logged.custom_args = Some(args.into());
+            let command = logged.command(target);
+            assert_eq!((command.log.is_some(), command.args != args), (ours, ours), "{args}");
+        }
 
         // An admin's arguments replace Coffer's.
         let mut custom = Installer::new("setup.exe".into(), InstallerKind::Nsis);

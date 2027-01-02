@@ -78,7 +78,7 @@ When the client picks the wrong installer, or starts the wrong program, an admin
 | Exit codes that also mean success | Codes that Coffer should not take for a failure, separated by commas, as a number (`3221226525`) or in hexadecimal (`0xC000041D`). 0 and 3010 (restart needed) are always accepted. See [An installer that works but reports an error](06-library.md#an-installer-that-works-but-reports-an-error). |
 | Program that starts the game | A path inside the install folder, e.g. `bin/x64/game.exe`, with optional arguments and working folder (empty runs it from its own folder, `.` from the game's folder). Leave it empty to let each PC detect the program. |
 
-Coffer clients older than this feature run only the first file of a list, so update the client on each PC first. The same goes for exit codes: older clients ignore them and still report the error.
+Coffer clients older than this feature run only the first file of a list, so update the client on each PC first. The same goes for exit codes: older clients ignore them and still report the error, also for GOG installers that crash as they close.
 
 Installer settings apply to the next install. The program applies to games already installed too: clients pick it up the next time the game's page is opened or the game is started.
 
@@ -86,9 +86,11 @@ Players can still choose their own program (see [Windows client](07-client.md#pl
 
 ### An installer that works but reports an error
 
-Some installers, often of older games, install everything and then crash as they close, or end with a code of their own. Coffer can't tell that from a real failure, so the install fails with **"The installer stopped with error code …"**. Long codes such as `3221226525` (`0xC000041D`) are Windows' codes for a crash.
+Some installers install everything and then crash as they close, or end with a code of their own. Long codes such as `3221226525` (`0xC000041D`) are Windows' codes for a crash.
 
-If the game runs fine from the folder the installer left behind, enter that code under **Exit codes that also mean success**, delete that folder, and install the game again. Coffer still checks that the installer put files in the game's folder, but not that they are complete, so only accept a code after trying the game.
+GOG's installers commonly do this with `3221226525`, and you don't have to set anything for them. Coffer has Inno Setup installers, which GOG uses, write a log, and accepts a crash when that log says the installation succeeded. A crash before that point is still a failure. If you set your own arguments with a `/LOG` in them, Coffer leaves that log alone and doesn't check it.
+
+With other installers Coffer can't tell this from a real failure, so the install fails with **"The installer stopped with error code …"**. If the game runs fine from the folder the installer left behind, enter that code under **Exit codes that also mean success**, delete that folder, and install the game again. Coffer still checks that the installer put files in the game's folder, but not that they are complete, so only accept a code after trying the game.
 
 ## Scans
 

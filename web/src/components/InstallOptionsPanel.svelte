@@ -128,7 +128,7 @@
   </div>
   <label class="field">
     Exit codes that also mean success (optional)
-    <input type="text" bind:value={step.okCodes} placeholder="e.g. 3221226525 or 0xC000041D" />
+    <input type="text" bind:value={step.okCodes} placeholder="e.g. 5 or 0xC0000005" />
   </label>
 {/snippet}
 
@@ -222,7 +222,8 @@
         </p>
         <p class="muted small">
           Add an exit code only when you know the game installs correctly despite it, for example when its installer
-          crashes as it closes. Codes 0 and 3010 are always accepted.
+          crashes as it closes. Codes 0 and 3010 are always accepted, and so is a GOG installer that crashes after it
+          has finished.
         </p>
       {/if}
 

@@ -653,7 +653,11 @@ fn run_steps(
 
 /// Runs one installer and waits for it.
 fn run_installer(installer: &Installer, target: &Path, tell: &dyn Fn(&str)) -> Result<()> {
-    let detect::InstallerCommand { program, args, interactive } = installer.command(target);
+    let detect::InstallerCommand { program, args, interactive, log } = installer.command(target);
+    if let Some(log) = &log {
+        // Only this run's log counts.
+        let _ = std::fs::remove_file(log);
+    }
     if interactive {
         tell(&format!("Follow the installer, and choose this folder: {}", target.display()));
     } else {
@@ -662,7 +666,12 @@ fn run_installer(installer: &Installer, target: &Path, tell: &dyn Fn(&str)) -> R
     let code = platform::start(&program, &args, installer.path.parent())
         .and_then(platform::Process::wait)
         .map_err(|e| anyhow!("the installer could not start: {e}"))?;
-    if !installer.succeeded(code) {
+    // GOG's installers install everything and then crash as they close, so a
+    // crash is fine once the log says that the installation succeeded.
+    let finished = || {
+        detect::is_crash(code) && log.is_some_and(|l| std::fs::read(l).is_ok_and(|l| detect::inno_log_succeeded(&l)))
+    };
+    if !installer.succeeded(code) && !finished() {
         bail!("the installer stopped with error code {}", describe_code(code));
     }
     Ok(())
