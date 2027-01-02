@@ -273,6 +273,44 @@ async fn runs_the_installers_an_admin_listed_in_order() {
     assert_eq!(record.setup.problem, None);
 }
 
+/// GOG's installers crash as they close. That is fine when their log says that
+/// they finished, and a failure when it doesn't.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_inno_installer_may_crash_once_it_has_finished() {
+    for (logged, installs) in [("Installation process succeeded.", true), ("Rolling back changes.", false)] {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            w.start_file("Game/setup.cmd", zip::write::SimpleFileOptions::default()).unwrap();
+            // Taken for Inno Setup by its name in the file. Batch files split
+            // arguments at "=", so the log's path is the third.
+            let script = format!(
+                "@echo off\r\nrem Inno Setup\r\nmkdir %1\r\necho MZ> \"%~1\\TinyGame.exe\"\r\n\
+                 echo 2027-01-02 01:00:00.000   {logged}> \"%~3\"\r\nexit -1073740771\r\n"
+            );
+            w.write_all(script.as_bytes()).unwrap();
+            w.finish().unwrap();
+        }
+        let server = server_with("Tiny Game (W_S).zip", buf.into_inner()).await;
+        let mut game = game(&server).await;
+        game.installer = InstallerOverride {
+            mode: InstallerMode::File,
+            path: Some("setup.cmd".into()),
+            args: Some("\"{dir}\"".into()),
+            ..Default::default()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let result = job(&server, game, root.path()).run().await;
+        if installs {
+            assert_eq!(result.unwrap().launch.unwrap().exe, "TinyGame.exe");
+        } else {
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("3221226525 (0xC000041D)"), "{err}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn cancelled_install_keeps_the_partial_download_only() {
     let server = server().await;
